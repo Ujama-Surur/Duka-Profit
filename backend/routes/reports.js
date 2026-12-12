@@ -7,6 +7,7 @@ const {
   format, subDays,
 } = require('date-fns');
 const Sale = require('../models/Sale');
+const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
 const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
@@ -55,9 +56,25 @@ router.get('/', [
       userId,
       createdAt: { $gte: new Date(startDate.getTime()), $lte: new Date(endDate.getTime()) },
     })
-      .populate('productId', 'productName category costPrice sellingPrice')
+      .populate('productId', 'productName category unitType costPrice sellingPrice')
       .sort({ createdAt: -1 })
       .lean();
+
+    // Checkout lines recorded before category/unit were saved on each line:
+    // look them up from the product so breakdowns don't lump them into "other".
+    const missingIds = new Set();
+    for (const sale of sales) {
+      for (const item of sale.items || []) {
+        if (item.productId && (!item.category || !item.unitType)) missingIds.add(String(item.productId));
+      }
+    }
+    const productInfo = new Map();
+    if (missingIds.size) {
+      const products = await Product.find({ _id: { $in: [...missingIds] }, userId })
+        .select('category unitType')
+        .lean();
+      for (const p of products) productInfo.set(String(p._id), p);
+    }
 
     // Normalize sales data - handle both single-item and checkout sales
     const normalizedSales = [];
@@ -70,8 +87,8 @@ router.get('/', [
             createdAt: sale.createdAt,
             productId: item.productId || null,
             productName: item.productName,
-            category: item.category || 'other',
-            unitType: item.unitType || 'pieces',
+            category: item.category || productInfo.get(String(item.productId))?.category || 'other',
+            unitType: item.unitType || productInfo.get(String(item.productId))?.unitType || 'pieces',
             costPrice: item.costPrice,
             sellingPrice: item.unitPrice,
             quantity: item.quantity,
@@ -249,7 +266,8 @@ router.get('/', [
         totalRevenue,
         totalCost,
         totalProfit,
-        salesCount: normalizedSales.length,
+        // Number of sales, not product lines (a 3-item checkout is one sale)
+        salesCount: new Set(normalizedSales.map((s) => String(s._id))).size,
         profitMargin,
         period,
         startDate,

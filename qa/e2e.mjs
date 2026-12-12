@@ -490,6 +490,35 @@ let pC;
   check('OFFLINE: invalid sale time rejected (400)', bad.status === 400, brief(bad));
 }
 
+// ---------- Void audit trail and reports for multi-item sales ----------
+{
+  const mk = async (name, cost, price, category) => (await api('POST', '/products', { token: tokB, body: { productName: name, costPrice: cost, sellingPrice: price, stock: 20, category } })).data;
+  const pv = await mk(`QA Void ${stamp}`, 500, 1000, 'household');
+  const sale = await api('POST', '/sales', { token: tokB, body: { productId: pv._id, quantity: 3 } });
+  const v = await api('DELETE', `/sales/${sale.data._id}`, { token: tokB, body: { reason: 'customer returned it' } });
+  check('VOID: void with a reason succeeds', v.status === 200, brief(v));
+  const voided = await api('GET', '/sales/voided', { token: tokB });
+  const entry = Array.isArray(voided.data) && voided.data.find((x) => x._id === sale.data._id);
+  check('VOID: voided sale is kept with reason, time and who voided it', !!entry && entry.voidReason === 'customer returned it' && !!entry.voidedAt && !!entry.voidedBy, brief(voided));
+  const list = await api('GET', '/sales', { token: tokB });
+  check('VOID: voided sale no longer listed with sales', list.status === 200 && !list.data.some((x) => x._id === sale.data._id), brief(list));
+  const prods = await api('GET', '/products', { token: tokB });
+  check('VOID: stock restored (20 -> 17 -> 20)', prods.data.find((x) => x._id === pv._id)?.stock === 20);
+  const again = await api('DELETE', `/sales/${sale.data._id}`, { token: tokB });
+  check('VOID: voiding twice -> 404', again.status === 404, brief(again));
+  const isoVoid = await api('GET', '/sales/voided', { token: tokA });
+  check('ISOLATION: another shop cannot see voided sales', Array.isArray(isoVoid.data) && !isoVoid.data.some((x) => x._id === sale.data._id), brief(isoVoid));
+
+  const pBest = await mk(`QA Best ${stamp}`, 1000, 100000, 'electronics');
+  const co = await api('POST', '/sales/checkout', { token: tokB, body: { items: [{ productId: pBest._id, quantity: 5 }] } });
+  check('REPORTS: checkout with a high-profit product', co.status === 201, brief(co));
+  const dash = await api('GET', '/dashboard', { token: tokB });
+  check('REPORTS: dashboard best product counts multi-item checkout sales', dash.data?.stats?.bestProduct?.name === pBest.productName, JSON.stringify(dash.data?.stats?.bestProduct));
+  const rep = await api('GET', '/reports?period=month', { token: tokB });
+  const line = JSON.stringify(rep.data).includes(pBest.productName) && (rep.data?.sales || []).find((x) => (x.productName || x.product?.productName) === pBest.productName);
+  check('REPORTS: checkout lines keep their category (electronics, not other)', !!line && (line.category || line.product?.category) === 'electronics', brief(rep));
+}
+
 console.log(results.join('\n'));
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`QA_EMAILS ${emailA} ${emailB}`);

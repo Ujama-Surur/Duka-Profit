@@ -56,9 +56,25 @@ router.get('/', async (req, res) => {
         .sort({ createdAt: -1 })
         .limit(10)
         .lean(),
-      // Best selling product this month
+      // Best selling product this month. Checkout sales keep their products in
+      // items[], single-item sales at the top level: count both.
       Sale.aggregate([
         { $match: { userId, createdAt: { $gte: monthStart } } },
+        { $unwind: { path: '$items', preserveNullAndEmptyArrays: true } },
+        {
+          $project: {
+            productId: { $ifNull: ['$items.productId', '$productId'] },
+            quantity: { $ifNull: ['$items.quantity', '$quantity'] },
+            profit: {
+              $cond: [
+                { $ifNull: ['$items.productId', false] },
+                { $multiply: [{ $subtract: ['$items.unitPrice', '$items.costPrice'] }, '$items.quantity'] },
+                '$profit',
+              ],
+            },
+          },
+        },
+        { $match: { productId: { $ne: null } } },
         { $group: { _id: '$productId', totalProfit: { $sum: '$profit' }, totalSold: { $sum: '$quantity' } } },
         { $sort: { totalProfit: -1 } },
         { $limit: 1 },

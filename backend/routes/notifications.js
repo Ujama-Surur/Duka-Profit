@@ -4,6 +4,14 @@ const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
 
 const router = express.Router();
+
+// .lean() results don't carry the model's daysUntilExpiration virtual, so
+// compute it here (whole days left, 0 once expired)
+function daysUntilExpiry(product) {
+  if (!product.expirationDate) return null;
+  const diffDays = Math.ceil((new Date(product.expirationDate).getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+  return diffDays > 0 ? diffDays : 0;
+}
 router.use(protect);
 
 // GET /api/notifications/alerts - Get active alerts
@@ -17,7 +25,7 @@ router.get('/alerts', async (req, res) => {
     const lowStockProducts = await Product.find({
       userId,
       isActive: true,
-      $expr: { $lte: ['$stock', '$lowStockThreshold'] }
+      $expr: { $lt: ['$stock', '$lowStockThreshold'] } // same rule as dashboard and /products/low-stock
     }).lean();
 
     if (lowStockProducts.length > 0) {
@@ -49,7 +57,7 @@ router.get('/alerts', async (req, res) => {
 
     if (expiringProducts.length > 0) {
       const criticalExpiring = expiringProducts.filter(p => {
-        const daysUntil = p.daysUntilExpiration;
+        const daysUntil = daysUntilExpiry(p);
         return daysUntil <= 3; // Critical if expiring in 3 days or less
       });
 
@@ -62,7 +70,7 @@ router.get('/alerts', async (req, res) => {
           id: p._id,
           name: p.productName,
           expirationDate: p.expirationDate,
-          daysUntil: p.daysUntilExpiration
+          daysUntil: daysUntilExpiry(p)
         }))
       });
     }
@@ -112,7 +120,7 @@ router.get('/summary', async (req, res) => {
       Product.countDocuments({
         userId,
         isActive: true,
-        $expr: { $lte: ['$stock', '$lowStockThreshold'] }
+        $expr: { $lt: ['$stock', '$lowStockThreshold'] } // same rule as dashboard and /products/low-stock
       }),
       
       // Expiring count (next 7 days)

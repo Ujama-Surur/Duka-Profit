@@ -28,6 +28,7 @@ export default function Sales() {
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [showSuccess, setShowSuccess] = useState(null);
   const [voidConfirmSale, setVoidConfirmSale] = useState(null);
+  const [voidReason, setVoidReason] = useState('');
   const [voiding, setVoiding] = useState(false);
 
   // Close open modal (void confirm / success) on Escape
@@ -253,9 +254,11 @@ export default function Sales() {
   const handleVoidSale = async (saleId) => {
     setVoiding(true);
     try {
-      await api.delete(`/sales/${saleId}`);
+      // The reason is kept with the voided sale for the audit trail
+      await api.delete(`/sales/${saleId}`, { data: { reason: voidReason.trim() || undefined } });
       toast.success('Sale voided successfully');
       setVoidConfirmSale(null);
+      setVoidReason('');
       loadSales();
       loadData();
     } catch (err) {
@@ -838,7 +841,21 @@ export default function Sales() {
                 Are you sure you want to void sale of{" "}
                 <strong>{voidConfirmSale.productName || voidConfirmSale.product?.productName || 'product'}</strong> ({voidConfirmSale.quantity} units)?
                 This will reverse the financial entry and restore product inventory.
+                The voided sale is kept in the records.
               </p>
+            </div>
+            <div className="form-group" style={{ marginBottom: 16 }}>
+              <label className="form-label" htmlFor="void-reason">Reason (optional)</label>
+              <input
+                id="void-reason"
+                className="form-input"
+                type="text"
+                maxLength={200}
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder="e.g. wrong item, customer returned it"
+                disabled={voiding}
+              />
             </div>
             <div style={{ display: "flex", gap: 12 }}>
               <button

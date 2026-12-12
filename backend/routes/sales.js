@@ -23,6 +23,7 @@ const cleanKey = (key) => (typeof key === 'string' && key.trim() ? key.trim() : 
 
 async function findSingleSaleByKey(userId, key) {
   const existing = await Sale.findOne({ userId, offlineSyncId: key })
+    .setOptions({ includeVoided: true })
     .populate('productId', 'productName category costPrice sellingPrice')
     .lean();
   return existing ? { ...existing, product: existing.productId, alreadySynced: true } : null;
@@ -269,7 +270,7 @@ router.post('/checkout', premiumOrAdmin, [
      const { items, paymentMethod = 'cash', customerName, customerPhone } = req.body;
 
      if (saleKey) {
-       const existing = await Sale.findOne({ userId: req.user._id, offlineSyncId: saleKey });
+       const existing = await Sale.findOne({ userId: req.user._id, offlineSyncId: saleKey }).setOptions({ includeVoided: true });
        if (existing) return res.status(200).json(existing);
      }
 
@@ -333,6 +334,8 @@ router.post('/checkout', premiumOrAdmin, [
        return {
          productId: product._id,
          productName: product.productName,
+         category: product.category,
+         unitType: product.unitType,
          quantity: item.quantity,
          unitPrice,
          costPrice: product.costPrice,
@@ -388,7 +391,7 @@ router.post('/checkout', premiumOrAdmin, [
     }
     // A concurrent retry with the same key won the race: return its sale
     if (saleKey && isDuplicateKeyError(err)) {
-      const existing = await Sale.findOne({ userId: req.user._id, offlineSyncId: saleKey }).catch(() => null);
+      const existing = await Sale.findOne({ userId: req.user._id, offlineSyncId: saleKey }).setOptions({ includeVoided: true }).catch(() => null);
       if (existing) return res.status(200).json(existing);
     }
     console.error('Checkout error:', err);
@@ -542,25 +545,50 @@ router.post('/batch-sync', [
   }
 });
 
+// GET /api/sales/voided  — the void audit trail (most recent first)
+router.get('/voided', [
+  query('limit').optional().isInt({ min: 1, max: 200 }).toInt(),
+  validate,
+], async (req, res) => {
+  try {
+    const sales = await Sale.find({ userId: req.user._id, voidedAt: { $ne: null } })
+      .populate('productId', 'productName')
+      .populate('voidedBy', 'name email')
+      .sort({ voidedAt: -1 })
+      .limit(req.query.limit || 50)
+      .lean();
+    res.json(sales);
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to fetch voided sales.' });
+  }
+});
+
 // DELETE /api/sales/:id  (void a sale)
+// The sale is kept and marked voided (who, when, why) so voids can be audited;
+// it disappears from reports and its stock is returned.
 router.delete('/:id', [
   param('id').isMongoId(),
+  body('reason').optional().isString().trim().isLength({ max: 200 }).withMessage('Reason is too long'),
   validate,
 ], async (req, res) => {
   try {
     const sale = await Sale.findOne({ _id: req.params.id, userId: req.user._id });
     if (!sale) return res.status(404).json({ message: 'Sale not found.' });
 
-    // Only allow deleting sales from today (the shop's today, not the server's)
+    // Only allow voiding sales from today (the shop's today, not the server's)
     const tz = getShopTimeZone(req);
     if (dayKey(tz, sale.createdAt) !== dayKey(tz, new Date())) {
       return res.status(400).json({ message: 'Can only void sales from today.' });
     }
 
-    // Atomically remove the sale first: only the request that actually
-    // deletes it restores stock (prevents double-restore on double-click/retry).
-    const deleted = await Sale.findOneAndDelete({ _id: sale._id, userId: req.user._id });
-    if (!deleted) return res.status(404).json({ message: 'Sale not found.' });
+    // Atomically mark it voided first: only the request that actually voids
+    // it restores stock (prevents double-restore on double-click/retry).
+    const voided = await Sale.findOneAndUpdate(
+      { _id: sale._id, userId: req.user._id, voidedAt: null },
+      { $set: { voidedAt: new Date(), voidedBy: req.user._id, voidReason: req.body.reason || undefined } },
+      { new: true }
+    );
+    if (!voided) return res.status(404).json({ message: 'Sale not found.' });
 
     // Restore product stock upon voiding
     if (sale.productId && sale.quantity) {
@@ -577,7 +605,7 @@ router.delete('/:id', [
       }
     }
 
-    // Void the associated financial transaction record
+    // Take the sale's income out of the finance ledger
     const Transaction = require('../models/Transaction');
     await Transaction.deleteOne({ referenceId: sale._id, userId: req.user._id });
 
