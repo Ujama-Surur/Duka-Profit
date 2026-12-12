@@ -26,8 +26,9 @@
     "files": [
       "electron/**/*",
       "frontend/dist/**/*",
-      "backend/**/*",
-      "utils/**/*"
+      "utils/machineId.js",
+      "!**/.env",
+      "!**/.env.*"
     ],
     "win": {
       "target": "nsis"
