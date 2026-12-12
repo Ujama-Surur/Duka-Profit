@@ -41,9 +41,9 @@
     }
   },
   "dependencies": {
-    "dotenv": "^17.4.1",
-    "mongodb": "^7.1.1",
-    "mongoose": "^9.4.1",
     "node-machine-id": "^1.1.12"
+  },
+  "dukaDesktop": {
+    "apiUrl": "http://localhost:5000"
   }
 }

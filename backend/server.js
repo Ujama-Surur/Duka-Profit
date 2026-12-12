@@ -11,16 +11,33 @@ const path = require("path");
 const http = require("http");
 const { Server } = require("socket.io");
 
+// Browser origins allowed to call the API in production:
+//  - app://duka: the desktop app (electron/main.js serves it from this origin)
+//  - the hosted web app (APP_URL) and any extra CORS_ORIGINS (comma-separated)
+//  - localhost on any port, for local tools; anchored, so that
+//    "http://localhost.attacker.com" does not match
+function buildAllowedOrigins() {
+  if (process.env.NODE_ENV !== "production") return "*";
+  const origins = ["app://duka", /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
+  const extra = [process.env.APP_URL, ...(process.env.CORS_ORIGINS || "").split(",")];
+  for (const value of extra) {
+    try {
+      if (value && value.trim()) origins.push(new URL(value.trim()).origin);
+    } catch {
+      console.warn(`Ignoring invalid origin in APP_URL/CORS_ORIGINS: ${value}`);
+    }
+  }
+  return origins;
+}
+const allowedOrigins = buildAllowedOrigins();
+
 const app = express();
 const server = http.createServer(app);
 
 // WebSocket server for remote scanner with authentication
 const io = new Server(server, {
   cors: {
-    origin:
-      process.env.NODE_ENV === "production"
-        ? ["app://.", "file://", /^http:\/\/localhost/]
-        : "*",
+    origin: allowedOrigins,
     credentials: true,
   },
   transports: ["websocket", "polling"],
@@ -161,10 +178,7 @@ app.use(
 
 app.use(
   cors({
-    origin:
-      process.env.NODE_ENV === "production"
-        ? ["app://.", "file://", /^http:\/\/localhost/]
-        : "*",
+    origin: allowedOrigins,
     credentials: true,
   }),
 );

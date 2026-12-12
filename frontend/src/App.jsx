@@ -6,7 +6,6 @@ import {
   Navigate,
   Route,
   Routes,
-  useNavigate,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import "./i18n/index.js";
@@ -127,21 +126,10 @@ function LoadingScreen() {
   );
 }
 
-function ActivationRoute({ onActivated }) {
-  const navigate = useNavigate();
-  return (
-    <ActivationScreen
-      onActivated={(payload) => {
-        if (onActivated) onActivated(payload);
-        navigate("/login", { replace: true });
-      }}
-    />
-  );
-}
-
 export default function App() {
   const [licenseLoading, setLicenseLoading] = useState(true);
   const [requiresActivation, setRequiresActivation] = useState(false);
+  const [activationNotice, setActivationNotice] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -151,6 +139,7 @@ export default function App() {
           const status = await window.electronAPI.getStartupLicenseStatus();
           if (!mounted) return;
           setRequiresActivation(Boolean(status?.requiresActivation));
+          setActivationNotice(status?.message || '');
         }
       } catch (error) {
         // Failed to check license - continue anyway
@@ -169,7 +158,9 @@ export default function App() {
   if (requiresActivation) {
     return (
       <ActivationScreen
+        notice={activationNotice}
         onActivated={() => {
+          window.location.hash = '#/login';
           setRequiresActivation(false);
         }}
       />

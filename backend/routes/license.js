@@ -81,6 +81,7 @@ router.post(
   [
     body("key").trim().notEmpty().withMessage("License key is required"),
     body("machineId").trim().notEmpty().withMessage("machineId is required"),
+    body("previousMachineId").optional().isString().trim().isLength({ max: 200 }),
     validate,
   ],
   activateLicense,
