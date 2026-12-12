@@ -310,9 +310,10 @@ app.use((err, req, res, next) => {
 // Connect to MongoDB and start server
 const PORT = process.env.PORT || 5000;
 const MAX_PORT_RETRIES = 10;
-const shouldRetryPorts =
-  process.env.NODE_ENV === "production" ||
-  process.env.ALLOW_PORT_RETRY === "true";
+// Only when explicitly allowed (e.g. shared hosting that assigns ports).
+// Behind nginx/pm2 the port must be fixed: silently moving to 5001 while
+// nginx still proxies to 5000 takes the site down.
+const shouldRetryPorts = process.env.ALLOW_PORT_RETRY === "true";
 
 function startServerWithPortRetry(startPort, retriesLeft) {
   server.listen(startPort, () => {
@@ -321,7 +322,7 @@ function startServerWithPortRetry(startPort, retriesLeft) {
     console.log(`Duka Profit API v1.0.0`);
   });
 
-  server.on("error", (err) => {
+  server.once("error", (err) => {
     if (err.code === "EADDRINUSE" && !shouldRetryPorts) {
       console.error(
         `Port ${startPort} is already in use. Set a different PORT in backend/.env (and update frontend proxy target) or stop the process using this port.`,

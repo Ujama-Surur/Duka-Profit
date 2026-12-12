@@ -68,8 +68,13 @@ In your Hostinger hPanel Node.js configuration tab, add the following Environmen
 - `NODE_ENV` = `production`
 - `PORT` = `5000` (or the default port Hostinger allocates)
 - `MONGODB_URI` = `mongodb+srv://duka_user:<password>@cluster0.abcde.mongodb.net/duka-profit?retryWrites=true&w=majority` (Your MongoDB Atlas URL)
-- `JWT_SECRET` = `your_secure_random_key_here`
+- `JWT_SECRET` = a long random value (e.g. `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`)
 - `ALLOW_PORT_RETRY` = `true`
+- `APP_URL` = `https://yourdomain.com` (**required**: password-reset links are built from it)
+- `SERVER_URL` = `https://yourdomain.com` (phones pair to this as barcode scanners)
+- `TRUST_PROXY` = `1` (**required**: Hostinger proxies every request; without it all shops share one login rate limit)
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `FROM_EMAIL` (**required** for password-reset and payment emails)
+- `MOMO_PAY_CODE`, `MOMO_RECIPIENT_NAME`, `AIRTEL_MONEY_PHONE`, `AIRTEL_RECIPIENT_NAME` (**required** to accept Mobile Money; a network left empty is hidden from customers)
 
 ### 5. Install Dependencies and Run
 1. Go back to the Node.js dashboard in hPanel and click **Run npm install** to install backend dependencies.
@@ -125,8 +130,22 @@ sudo systemctl enable mongodb
    NODE_ENV=production
    PORT=5000
    MONGODB_URI=mongodb://localhost:27017/duka-profit   # Or your MongoDB Atlas connection string
-   JWT_SECRET=your_secure_random_key_here
+   JWT_SECRET=your_secure_random_key_here   # long random value
    ALLOW_PORT_RETRY=false
+   APP_URL=https://yourdomain.com          # REQUIRED: base of password-reset links
+   SERVER_URL=https://yourdomain.com       # Address phones use to pair as barcode scanners
+   TRUST_PROXY=1                           # REQUIRED behind nginx/Hostinger's proxy, or login limits lock out every shop
+   # REQUIRED for password reset and payment emails (they are never logged in production)
+   SMTP_HOST=smtp.example.com
+   SMTP_PORT=587
+   SMTP_USER=
+   SMTP_PASS=
+   FROM_EMAIL=no-reply@yourdomain.com
+   # REQUIRED to accept manual Mobile Money payments: your real receiving accounts
+   MOMO_PAY_CODE=
+   MOMO_RECIPIENT_NAME=
+   AIRTEL_MONEY_PHONE=
+   AIRTEL_RECIPIENT_NAME=
    ```
 
 ### 5. Automate Building and Startup using PM2
