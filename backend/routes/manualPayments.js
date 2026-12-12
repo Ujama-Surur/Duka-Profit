@@ -1,4 +1,5 @@
 const express = require('express');
+const escapeRegex = require('../utils/escapeRegex');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -295,22 +296,22 @@ router.get(
       const { status = 'all', page = 1, limit = 50, search } = req.query;
       const filter = {};
       if (status && status !== 'all') {
-        filter.status = status;
+        filter.status = String(status); // never an operator object from the query string
       }
       if (search) {
         filter.$or = [
-          { transactionId: { $regex: search, $options: 'i' } },
-          { reference: { $regex: search, $options: 'i' } },
-          { customerName: { $regex: search, $options: 'i' } },
-          { customerPhone: { $regex: search, $options: 'i' } },
+          { transactionId: { $regex: escapeRegex(search), $options: 'i' } },
+          { reference: { $regex: escapeRegex(search), $options: 'i' } },
+          { customerName: { $regex: escapeRegex(search), $options: 'i' } },
+          { customerPhone: { $regex: escapeRegex(search), $options: 'i' } },
         ];
       }
 
       const legacyQuery = search
         ? {
             $or: [
-              { transactionReference: { $regex: search, $options: 'i' } },
-              { providerTransactionId: { $regex: search, $options: 'i' } },
+              { transactionReference: { $regex: escapeRegex(search), $options: 'i' } },
+              { providerTransactionId: { $regex: escapeRegex(search), $options: 'i' } },
             ],
           }
         : {};
@@ -389,52 +390,59 @@ router.patch(
       const durationDays = planConfig?.durationDays || 30;
       const planType = request.plan === 'yearly' ? 'premium' : 'standard';
 
-      // Generate unique crypto license key
-      let licenseKey;
-      let attempts = 0;
-      while (attempts < 10) {
-        licenseKey = generateLicenseKey();
-        const exists = await License.findOne({ key: licenseKey });
-        if (!exists) break;
-        attempts++;
-      }
-
       let license;
       let subscription;
       try {
-        // Grant the paid plan right away: approval itself upgrades the
-        // customer (previously it only issued a key, and the customer stayed
-        // on the free plan).
+        // 1. Issue the license key first. It is the customer's receipt and is
+        //    already redeemed for this account. If anything fails before the
+        //    plan is granted, nothing has been given away and the admin can
+        //    simply retry (previously the plan was granted first, so a failed
+        //    key insert followed by a retry granted the plan twice).
+        for (let attempt = 0; attempt < 10 && !license; attempt++) {
+          try {
+            license = await License.create({
+              key: generateLicenseKey(),
+              type: planType,
+              status: 'used',
+              assignedTo: request.user,
+              activatedAt: new Date(),
+              plan: request.plan,
+              paymentRequest: request._id,
+              expiresAt: new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000),
+            });
+          } catch (keyErr) {
+            if (keyErr.code !== 11000) throw keyErr; // key collision: try another
+          }
+        }
+        if (!license) throw new Error('Could not generate a unique license key.');
+
+        // 2. Grant the paid plan: approval itself upgrades the customer
         const planDoc =
           (await SubscriptionPlan.findOne({ slug: request.plan })) ||
           (await SubscriptionPlan.findOne({ slug: 'monthly' }));
-        ({ subscription } = await grantPaidSubscription({
-          userId: request.user,
-          planId: planDoc._id,
-          durationDays,
-          provider: 'manual',
-          source: 'PAYMENT',
-        }));
+        try {
+          ({ subscription } = await grantPaidSubscription({
+            userId: request.user,
+            planId: planDoc._id,
+            durationDays,
+            provider: 'manual',
+            source: 'PAYMENT',
+          }));
+        } catch (grantErr) {
+          await License.deleteOne({ _id: license._id }).catch(() => {});
+          throw grantErr;
+        }
 
-        // The license key is kept as the customer's receipt / proof of
-        // purchase. It is already redeemed for this account.
-        license = await License.create({
-          key: licenseKey,
-          type: planType,
-          status: 'used',
-          assignedTo: request.user,
-          activatedAt: new Date(),
-          plan: request.plan,
-          paymentRequest: request._id,
-          expiresAt: subscription.endDate,
-        });
-      } catch (grantErr) {
+        // The key is valid as long as the plan it paid for
+        license.expiresAt = subscription.endDate;
+        await license.save().catch((e) => console.error('License expiry update failed:', e));
+      } catch (approveErr) {
         // Undo the claim so the admin can retry
         await PaymentRequest.updateOne(
           { _id: request._id },
           { $set: { status: 'pending', reviewedBy: null, reviewedAt: null } }
         );
-        throw grantErr;
+        throw approveErr;
       }
       const expiresAt = subscription.endDate;
 
@@ -503,24 +511,27 @@ router.patch(
   ],
   async (req, res) => {
     try {
-      const request = await PaymentRequest.findById(req.params.id);
-      if (!request) {
-        return res.status(404).json({ message: 'Payment request not found.' });
-      }
+      const rejectReason = String(req.body.reason || '').trim().slice(0, 500) || 'Payment details could not be verified on statement.';
 
-      if (request.status === 'approved') {
+      // Atomic: only a still-pending request can be rejected, so a rejection
+      // racing an approval can never overwrite it (the customer would keep the
+      // plan but get a rejection email and a "rejected" record).
+      const request = await PaymentRequest.findOneAndUpdate(
+        { _id: req.params.id, status: 'pending' },
+        { $set: { status: 'rejected', rejectReason, reviewedBy: req.user._id, reviewedAt: new Date() } },
+        { new: true }
+      );
+      if (!request) {
+        const existing = await PaymentRequest.findById(req.params.id).select('status');
+        if (!existing) {
+          return res.status(404).json({ message: 'Payment request not found.' });
+        }
         return res.status(400).json({
-          message: 'Cannot reject an already approved payment request that has an active license.',
+          message: existing.status === 'approved'
+            ? 'Cannot reject an already approved payment request that has an active license.'
+            : `Payment request is already ${existing.status}.`,
         });
       }
-
-      const rejectReason = req.body.reason?.trim() || 'Payment details could not be verified on statement.';
-
-      request.status = 'rejected';
-      request.rejectReason = rejectReason;
-      request.reviewedBy = req.user._id;
-      request.reviewedAt = new Date();
-      await request.save();
 
       // Audit Log
       await AuditLog.create({

@@ -519,6 +519,20 @@ let pC;
   check('REPORTS: checkout lines keep their category (electronics, not other)', !!line && (line.category || line.product?.category) === 'electronics', brief(rep));
 }
 
+// ---------- Password change ends other sessions ----------
+{
+  const email = `qa.pw.${stamp}@example.com`;
+  const reg = await api('POST', '/auth/register', { body: { name: 'QA PW', email, password: pw } });
+  const oldTok = reg.data.token;
+  await new Promise((r) => setTimeout(r, 1100)); // tokens carry whole seconds
+  const chg = await api('PUT', '/auth/change-password', { token: oldTok, body: { currentPassword: pw, newPassword: pw + 'x' } });
+  check('SESSIONS: password change returns a fresh token', chg.status === 200 && !!chg.data.token, brief(chg));
+  const oldUse = await api('GET', '/auth/me', { token: oldTok });
+  check('SESSIONS: token issued before the change is rejected (401)', oldUse.status === 401, brief(oldUse));
+  const newUse = await api('GET', '/auth/me', { token: chg.data.token });
+  check('SESSIONS: the fresh token works', newUse.status === 200, brief(newUse));
+}
+
 console.log(results.join('\n'));
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`QA_EMAILS ${emailA} ${emailB}`);

@@ -190,11 +190,14 @@ export default function Settings() {
     if (passwords.newPass !== passwords.confirm) { toast.error('Passwords do not match'); return; }
     setSavingPassword(true);
     try {
-      await api.put('/auth/change-password', {
+      const { data } = await api.put('/auth/change-password', {
         currentPassword: passwords.current,
         newPassword: passwords.newPass,
       });
-      toast.success('Password changed!');
+      // Changing the password signs out every other device; keep this one
+      // signed in with the fresh token
+      if (data?.token) localStorage.setItem('duka_token', data.token);
+      toast.success('Password changed! Other devices have been signed out.');
       setPasswords({ current: '', newPass: '', confirm: '' });
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to change password');

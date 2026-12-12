@@ -98,6 +98,8 @@ const userSchema = new mongoose.Schema({
   },
   resetPasswordToken: String,
   resetPasswordExpire: Date,
+  // Sign-ins issued before this moment are rejected (password changed/reset)
+  passwordChangedAt: Date,
   // Receipt customization fields
   storeName: {
     type: String,
@@ -125,6 +127,9 @@ const userSchema = new mongoose.Schema({
 userSchema.pre('save', async function (next) {
   if (!this.isModified('password')) return next();
   this.password = await bcrypt.hash(this.password, 12);
+  // Ends every existing session for this account. Back-dated 1s because JWT
+  // iat has whole-second precision and the new token is issued right after.
+  if (!this.isNew) this.passwordChangedAt = new Date(Date.now() - 1000);
   next();
 });
 

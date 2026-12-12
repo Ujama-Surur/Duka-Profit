@@ -1,4 +1,5 @@
 const express = require('express');
+const escapeRegex = require('../utils/escapeRegex');
 const { protect, adminOnly } = require('../middleware/auth');
 const { query } = require('express-validator');
 const { validate } = require('../middleware/validate');
@@ -18,8 +19,8 @@ router.get('/users', protect, adminOnly, async (req, res) => {
     if (search) {
       query = {
         $or: [
-          { name: { $regex: search, $options: 'i' } },
-          { email: { $regex: search, $options: 'i' } }
+          { name: { $regex: escapeRegex(search), $options: 'i' } },
+          { email: { $regex: escapeRegex(search), $options: 'i' } }
         ]
       };
     }

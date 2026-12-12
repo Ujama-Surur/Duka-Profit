@@ -18,6 +18,27 @@ const router = express.Router();
 const DEMO_LICENSE_KEY = "DUKA-DEMO-2024-FREE";
 const DEMO_TRIAL_DAYS = 14;
 
+// Claim a key for one account in a single atomic update. Checking "is it free?"
+// and then saving let two accounts that redeem the same key at the same moment
+// both get it.
+const claimLicenseFor = (license, userId, deviceId) =>
+  License.findOneAndUpdate(
+    {
+      _id: license._id,
+      status: { $in: ["active", "used"] },
+      $or: [{ assignedTo: null }, { assignedTo: { $exists: false } }],
+    },
+    {
+      $set: {
+        status: "used",
+        assignedTo: userId,
+        activatedAt: license.activatedAt || new Date(),
+        ...(deviceId ? { deviceId } : {}),
+      },
+    },
+    { new: true },
+  );
+
 const generateToken = (id) =>
   jwt.sign({ id }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || "30d",
@@ -114,11 +135,14 @@ router.post(
       if (license) {
         // Mark license as used ONLY if it's not the demo license
         if (finalLicenseKey !== DEMO_LICENSE_KEY) {
-          license.status = "used";
-          license.assignedTo = user._id;
-          license.deviceId = deviceId || null;
-          license.activatedAt = new Date();
-          await license.save();
+          const claimed = await claimLicenseFor(license, user._id, license.deviceId ? null : deviceId);
+          if (!claimed) {
+            // Another account redeemed the key a moment ago: undo this sign-up
+            await User.deleteOne({ _id: user._id });
+            return res
+              .status(400)
+              .json({ message: "This license key is already in use." });
+          }
         } else {
           license.activatedAt = new Date();
           license.timesUsed = (license.timesUsed || 0) + 1;
@@ -417,7 +441,8 @@ router.put(
       }
       user.password = newPassword;
       await user.save();
-      res.json({ message: "Password changed successfully." });
+      // Other devices are signed out; this one gets a fresh token
+      res.json({ message: "Password changed successfully.", token: generateToken(user._id) });
     } catch (err) {
       res.status(500).json({ message: "Failed to change password." });
     }
@@ -495,12 +520,14 @@ router.put(
       if (!isDemo) user.licenseStatus = "active";
       user.subscriptionStatus = "ACTIVE";
 
-      // Mark license as used if it's not the demo license
+      // Claim the key for this account (atomically) unless it's the demo key
       if (key !== DEMO_LICENSE_KEY) {
-        license.status = "used";
-        license.assignedTo = user._id;
-        license.activatedAt = new Date();
-        await license.save();
+        const claimed = await claimLicenseFor(license, user._id);
+        if (!claimed) {
+          return res
+            .status(400)
+            .json({ message: "This license key is already in use by another account." });
+        }
       } else {
         license.activatedAt = new Date();
         license.timesUsed = (license.timesUsed || 0) + 1;
