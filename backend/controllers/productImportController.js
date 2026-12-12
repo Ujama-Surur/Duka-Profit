@@ -45,11 +45,14 @@ const importProductsCsv = async (req, res) => {
       const barcodeRaw = getMappedValue(row, 'barcode');
       const quantityRaw = getMappedValue(row, 'quantity');
       const expiryRaw = getMappedValue(row, 'expiryDate');
+      const costRaw = getMappedValue(row, 'cost');
 
       const name = String(nameRaw || '').trim();
       const price = Number(priceRaw);
       const barcode = String(barcodeRaw || '').trim();
       const quantity = quantityRaw === undefined || quantityRaw === '' ? 0 : Number(quantityRaw);
+      // Optional. Without a cost, profit on the product can't be known.
+      const cost = costRaw === undefined || String(costRaw).trim() === '' ? null : Number(costRaw);
 
       let expiryDate;
       if (expiryRaw !== undefined && String(expiryRaw).trim() !== '') {
@@ -73,6 +76,14 @@ const importProductsCsv = async (req, res) => {
         failedRecords.push({ row: rowNumber, name, barcode, error: 'quantity must be a non-negative number' });
         return;
       }
+      if (cost !== null && (!Number.isFinite(cost) || cost < 0)) {
+        failedRecords.push({ row: rowNumber, name, barcode, error: 'cost must be a non-negative number' });
+        return;
+      }
+      if (cost !== null && cost >= price) {
+        failedRecords.push({ row: rowNumber, name, barcode, error: 'cost must be lower than price' });
+        return;
+      }
 
       validRecords.push({
         row: rowNumber,
@@ -81,6 +92,7 @@ const importProductsCsv = async (req, res) => {
         barcode: barcode || undefined,
         quantity: Math.floor(quantity),
         expiryDate,
+        cost,
       });
     });
 
@@ -116,6 +128,7 @@ const importProductsCsv = async (req, res) => {
           const setPayload = {
             productName: record.name,
             sellingPrice: record.price,
+            ...(record.cost !== null ? { costPrice: record.cost } : {}),
             quantity: record.quantity,
             stock: record.quantity,
             ...(record.expiryDate ? { expirationDate: record.expiryDate, category: 'food' } : {}),
@@ -139,7 +152,9 @@ const importProductsCsv = async (req, res) => {
         userId,
         productName: record.name,
         sellingPrice: record.price,
-        costPrice: 0,
+        // Without a cost column the product starts at cost 0; the import
+        // result tells the user to set costs so profit reports are right
+        costPrice: record.cost !== null ? record.cost : 0,
         quantity: record.quantity,
         stock: record.quantity,
         category: record.expiryDate ? 'food' : 'other',
@@ -199,6 +214,7 @@ const importProductsCsv = async (req, res) => {
       skippedCount,
       failedCount: failedRecords.length,
       failedRecords,
+      missingCostCount: createDocs.filter((d) => !d.costPrice).length,
       options: { replaceExisting, skipDuplicates },
     });
   } catch (err) {

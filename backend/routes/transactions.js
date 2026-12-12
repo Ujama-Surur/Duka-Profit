@@ -15,8 +15,22 @@ router.use(protect);
 // Pro feature: blocked for the free plan on the server, not only in the UI
 router.use(requireEntitlement('FINANCE'));
 
-// One-time backward compatibility seeding helper
-async function seedHistoricalTransactions(userId) {
+// One-time backward compatibility seeding helper.
+// The finance page fires several requests at once; each used to see "no
+// transactions yet" and seed, so old sales were counted two or three times.
+// Now one seed runs per user at a time (the API runs as a single process),
+// and each record is an upsert keyed on what it records, so even a second
+// run can't duplicate it.
+const seedingByUser = new Map();
+function seedHistoricalTransactions(userId) {
+  const key = String(userId);
+  if (!seedingByUser.has(key)) {
+    seedingByUser.set(key, runHistoricalSeed(userId).finally(() => seedingByUser.delete(key)));
+  }
+  return seedingByUser.get(key);
+}
+
+async function runHistoricalSeed(userId) {
   try {
     const count = await Transaction.countDocuments({ userId });
     if (count > 0) return; // Has transactions, no need to seed
@@ -74,7 +88,16 @@ async function seedHistoricalTransactions(userId) {
 
     const allTransactions = [...saleTransactions, ...orderTransactions];
     if (allTransactions.length > 0) {
-      await Transaction.insertMany(allTransactions);
+      await Transaction.bulkWrite(
+        allTransactions.map((t) => ({
+          updateOne: {
+            filter: { userId, source: t.source, referenceId: t.referenceId },
+            update: { $setOnInsert: t },
+            upsert: true,
+          },
+        })),
+        { ordered: false }
+      );
       console.log(`[Finance Seeder] Seeding finished. Inserted ${allTransactions.length} items.`);
     }
   } catch (err) {
@@ -143,22 +166,22 @@ router.get('/', [
 
     const skip = (page - 1) * limit;
 
-    // Fetch matching logs and aggregation statistics
-    const [transactions, totalCount, allUserTransactions] = await Promise.all([
+    // Fetch matching logs and the all-time totals. The totals are summed in
+    // the database: loading every transaction a shop ever made on each page
+    // view got slower every day.
+    const [transactions, totalCount, totalsByType] = await Promise.all([
       Transaction.find(filter).sort(sortRule).skip(skip).limit(limit).lean(),
       Transaction.countDocuments(filter),
-      Transaction.find({ userId }).lean() // to calculate global metrics
+      Transaction.aggregate([
+        { $match: { userId } },
+        { $group: { _id: '$type', total: { $sum: '$amount' } } },
+      ]),
     ]);
 
-    // Calculate aggregated metrics (Global / All time)
-    let totalIncome = 0;
-    let totalExpense = 0;
-    let totalReceivables = 0;
-    allUserTransactions.forEach(t => {
-      if (t.type === 'income') totalIncome += t.amount || 0;
-      else if (t.type === 'expense') totalExpense += t.amount || 0;
-      else if (t.type === 'debit_waiting') totalReceivables += t.amount || 0;
-    });
+    const totalOf = (type) => totalsByType.find((t) => t._id === type)?.total || 0;
+    const totalIncome = totalOf('income');
+    const totalExpense = totalOf('expense');
+    const totalReceivables = totalOf('debit_waiting');
 
     res.json({
       transactions,
@@ -186,19 +209,19 @@ router.patch('/:id/pay', [
   validate,
 ], async (req, res, next) => {
   try {
-    const transaction = await Transaction.findOne({ _id: req.params.id, userId: req.user._id });
+    // Atomic: two taps on "mark paid" must not both apply
+    const transaction = await Transaction.findOneAndUpdate(
+      { _id: req.params.id, userId: req.user._id, type: 'debit_waiting' },
+      [{ $set: { type: 'income', description: { $concat: ['[PAID] ', { $ifNull: ['$description', ''] }] } } }],
+      { new: true }
+    );
     if (!transaction) {
-      return res.status(404).json({ message: 'Transaction not found.' });
-    }
-
-    if (transaction.type !== 'debit_waiting') {
+      const exists = await Transaction.exists({ _id: req.params.id, userId: req.user._id });
+      if (!exists) {
+        return res.status(404).json({ message: 'Transaction not found.' });
+      }
       return res.status(400).json({ message: 'Only transactions waiting for payment can be marked as paid.' });
     }
-
-    // Update the transaction type to 'income'
-    transaction.type = 'income';
-    transaction.description = `[PAID] ${transaction.description}`;
-    await transaction.save();
 
     // If it has a referenceId pointing to a Sale, update the Sale's paymentStatus to 'paid'
     if (transaction.referenceId && transaction.source === 'sale') {

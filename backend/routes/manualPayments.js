@@ -117,6 +117,15 @@ router.post(
         }
         return res.status(400).json({ message: 'File upload failed.' });
       }
+      // A rejected request (bad form, duplicate transaction id, unknown plan,
+      // server error) keeps nothing: delete its uploaded screenshot, which
+      // otherwise stayed on disk with no payment request pointing at it.
+      if (req.file?.path) {
+        const uploadedPath = req.file.path;
+        res.on('finish', () => {
+          if (res.statusCode >= 400) fs.promises.unlink(uploadedPath).catch(() => {});
+        });
+      }
       next();
     });
   },

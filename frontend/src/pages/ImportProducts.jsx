@@ -11,6 +11,7 @@ const REQUIRED_FIELDS = ['name', 'price'];
 const FIELD_OPTIONS = [
   { key: 'name', label: 'Name (required)' },
   { key: 'price', label: 'Price (required)' },
+  { key: 'cost', label: 'Cost price' },
   { key: 'barcode', label: 'Barcode' },
   { key: 'quantity', label: 'Quantity' },
   { key: 'expiryDate', label: 'Expiry Date' },
@@ -20,6 +21,7 @@ const guessField = (header) => {
   const normalized = String(header || '').trim().toLowerCase();
   if (['name', 'product', 'product_name', 'product name', 'item', 'item_name'].includes(normalized)) return 'name';
   if (['price', 'selling_price', 'selling price', 'unit_price', 'unit price'].includes(normalized)) return 'price';
+  if (['cost', 'cost_price', 'cost price', 'costprice', 'buying price', 'buying_price', 'purchase price', 'purchase_price'].includes(normalized)) return 'cost';
   if (['barcode', 'bar code', 'code', 'sku'].includes(normalized)) return 'barcode';
   if (['quantity', 'qty', 'stock'].includes(normalized)) return 'quantity';
   if (['expirydate', 'expiry date', 'expirationdate', 'expiration date', 'exp_date'].includes(normalized)) return 'expiryDate';
@@ -35,10 +37,14 @@ const rowValidation = (row, mapping, index) => {
   const quantityRaw = pick('quantity');
   const quantity = quantityRaw === undefined || quantityRaw === '' ? 0 : Number(quantityRaw);
   const expiryRaw = pick('expiryDate');
+  const costRaw = pick('cost');
+  const cost = costRaw === undefined || String(costRaw).trim() === '' ? null : Number(costRaw);
 
   if (!name) errors.push({ row: rowNumber, field: 'name', message: 'name is required' });
   if (!Number.isFinite(price) || price <= 0) errors.push({ row: rowNumber, field: 'price', message: 'price must be a positive number' });
   if (!Number.isFinite(quantity) || quantity < 0) errors.push({ row: rowNumber, field: 'quantity', message: 'quantity must be 0 or greater' });
+  if (cost !== null && (!Number.isFinite(cost) || cost < 0)) errors.push({ row: rowNumber, field: 'cost', message: 'cost must be 0 or greater' });
+  else if (cost !== null && Number.isFinite(price) && cost >= price) errors.push({ row: rowNumber, field: 'cost', message: 'cost must be lower than price' });
   if (expiryRaw !== undefined && String(expiryRaw).trim() !== '' && Number.isNaN(new Date(expiryRaw).getTime())) {
     errors.push({ row: rowNumber, field: 'expiryDate', message: 'expiryDate must be a valid date' });
   }
@@ -232,6 +238,9 @@ export default function ImportProducts() {
 
       if (data.successfullyImported > 0) {
         toast.success(`Imported ${data.successfullyImported} product(s)`);
+        if (data.missingCostCount > 0) {
+          toast(`${data.missingCostCount} new product(s) have no cost price. Set their cost so profit reports are correct.`, { duration: 7000 });
+        }
       }
       if (data.failedCount > 0) {
         toast.error(`${data.failedCount} row(s) failed. Review error report.`);
@@ -386,6 +395,12 @@ export default function ImportProducts() {
               <input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} />
               Replace existing products by barcode
             </label>
+            {replaceExisting && (
+              <p style={{ flexBasis: '100%', margin: 0, fontSize: 13, color: '#92400E' }}>
+                Matching products get the stock count from the file. Sales made since the file was
+                prepared are not subtracted, so use a fresh count.
+              </p>
+            )}
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <input type="checkbox" checked={skipDuplicates} onChange={(e) => setSkipDuplicates(e.target.checked)} />
               Skip duplicates

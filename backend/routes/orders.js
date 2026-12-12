@@ -17,7 +17,8 @@ router.get('/', async (req, res, next) => {
   try {
     const filter = { userId: req.user._id };
     if (req.query.status) {
-      filter.status = req.query.status;
+      // A string only: ?status[$ne]=x must not become a query operator
+      filter.status = String(req.query.status);
     }
     const orders = await Order.find(filter).sort({ createdAt: -1 });
     res.json(orders);
@@ -29,6 +30,9 @@ router.get('/', async (req, res, next) => {
 // GET single order
 router.get('/:id', async (req, res, next) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
     const order = await Order.findOne({ _id: req.params.id, userId: req.user._id }).populate('items.product');
     if (!order) {
       return res.status(404).json({ message: 'Order not found' });
@@ -61,16 +65,40 @@ router.post('/', async (req, res, next) => {
       return res.status(400).json({ message: 'One or more products were not found in your shop' });
     }
 
+    // Approving an order adds its quantities to stock, so a negative or
+    // fractional quantity (or a negative price) would quietly corrupt stock
+    // and cost figures. Reject the order instead of guessing.
+    const isMoney = (v) => v === undefined || v === null || v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1e12);
+    for (const [index, item] of items.entries()) {
+      const qty = Number(item.quantity);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 1000000) {
+        return res.status(400).json({ message: `Line ${index + 1}: quantity must be a whole number from 1 to 1,000,000` });
+      }
+      if (!isMoney(item.buyingPrice) || !isMoney(item.sellingPrice) || !isMoney(item.baseCost)) {
+        return res.status(400).json({ message: `Line ${index + 1}: prices must be 0 or more` });
+      }
+      if (item.exchangeRate !== undefined && item.exchangeRate !== null && item.exchangeRate !== '' &&
+          !(Number.isFinite(Number(item.exchangeRate)) && Number(item.exchangeRate) > 0)) {
+        return res.status(400).json({ message: `Line ${index + 1}: exchange rate must be greater than 0` });
+      }
+      if (item.expiryDate && Number.isNaN(new Date(item.expiryDate).getTime())) {
+        return res.status(400).json({ message: `Line ${index + 1}: invalid expiry date` });
+      }
+    }
+    if (notes !== undefined && notes !== null && typeof notes !== 'string') {
+      return res.status(400).json({ message: 'Notes must be text' });
+    }
+
     const orderItems = items.map(item => ({
       product: item.product,
-      productName: item.productName,
-      quantity: parseInt(item.quantity) || 1,
+      productName: String(item.productName || '').trim().slice(0, 200),
+      quantity: Number(item.quantity),
       buyingPrice: parseFloat(item.buyingPrice) || 0,
       sellingPrice: parseFloat(item.sellingPrice) || 0,
       purchaseCurrency: item.purchaseCurrency ? String(item.purchaseCurrency).toUpperCase() : undefined,
       baseCost: item.baseCost ? parseFloat(item.baseCost) : undefined,
       exchangeRate: item.exchangeRate ? parseFloat(item.exchangeRate) : 1,
-      barcode: item.barcode,
+      barcode: item.barcode ? String(item.barcode).trim().slice(0, 100) : undefined,
       expiryDate: item.expiryDate ? new Date(item.expiryDate) : undefined,
     }));
 
@@ -80,7 +108,7 @@ router.post('/', async (req, res, next) => {
         const order = new Order({
           userId: req.user._id,
           items: orderItems,
-          notes,
+          notes: notes ? notes.trim().slice(0, 1000) : notes,
         });
         await order.save();
         return res.status(201).json(order);
@@ -214,7 +242,7 @@ router.put('/:id/approve', async (req, res, next) => {
 router.put('/:id/reject', async (req, res, next) => {
   try {
     const { rejectionReason } = req.body;
-    if (!rejectionReason || rejectionReason.trim() === '') {
+    if (typeof rejectionReason !== 'string' || rejectionReason.trim() === '') {
       return res.status(400).json({ message: 'Rejection reason is required' });
     }
 
@@ -242,16 +270,19 @@ router.put('/:id/reject', async (req, res, next) => {
 // DELETE order
 router.delete('/:id', async (req, res, next) => {
   try {
-    const order = await Order.findOne({ _id: req.params.id, userId: req.user._id });
-    if (!order) {
+    if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(404).json({ message: 'Order not found' });
     }
-
-    if (order.status !== 'pending') {
+    // Atomic: an order approved a moment ago (stock already added) is never deleted
+    const deleted = await Order.findOneAndDelete({ _id: req.params.id, userId: req.user._id, status: 'pending' });
+    if (!deleted) {
+      const order = await Order.findOne({ _id: req.params.id, userId: req.user._id }).select('status');
+      if (!order) {
+        return res.status(404).json({ message: 'Order not found' });
+      }
       return res.status(400).json({ message: 'Only pending orders can be deleted' });
     }
 
-    await Order.deleteOne({ _id: req.params.id });
     res.json({ message: 'Order deleted successfully' });
   } catch (err) {
     next(err);

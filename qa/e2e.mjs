@@ -533,6 +533,68 @@ let pC;
   check('SESSIONS: the fresh token works', newUse.status === 200, brief(newUse));
 }
 
+// ---------- Stock orders validate their lines ----------
+{
+  const bad = await api('POST', '/orders', { token: tokC, body: { items: [{ product: pC._id, productName: 'x', quantity: -5, buyingPrice: 1, sellingPrice: 2 }] } });
+  check('ORDERS: negative quantity rejected (would subtract stock on approval)', bad.status === 400, brief(bad));
+  const frac = await api('POST', '/orders', { token: tokC, body: { items: [{ product: pC._id, productName: 'x', quantity: 1.5, buyingPrice: 1, sellingPrice: 2 }] } });
+  check('ORDERS: fractional quantity rejected', frac.status === 400, brief(frac));
+  const negPrice = await api('POST', '/orders', { token: tokC, body: { items: [{ product: pC._id, productName: 'x', quantity: 1, buyingPrice: -1, sellingPrice: 2 }] } });
+  check('ORDERS: negative price rejected', negPrice.status === 400, brief(negPrice));
+  const inj = await api('GET', '/orders?status[$ne]=zzz', { token: tokC });
+  check('ORDERS: status filter is not a query operator', inj.status === 200 && Array.isArray(inj.data) && inj.data.length === 0, brief(inj));
+  const badId = await api('GET', '/orders/not-an-id', { token: tokC });
+  check('ORDERS: invalid id -> 404', badId.status === 404, brief(badId));
+}
+
+// ---------- Finance: totals and paying a credit sale ----------
+{
+  const pf = (await api('POST', '/products', { token: tokC, body: { productName: `QA Credit ${stamp}`, costPrice: 100, sellingPrice: 150, stock: 50, category: 'other' } })).data;
+  const credit = await api('POST', '/sales/checkout', { token: tokC, body: { items: [{ productId: pf._id, quantity: 2 }], paymentMethod: 'credit', customerName: 'QA Customer' } });
+  check('FINANCE: credit checkout -> 201', credit.status === 201, brief(credit));
+  const views = await Promise.all([1, 2, 3].map(() => api('GET', '/transactions?limit=200', { token: tokC })));
+  const sums = views.map((v) => JSON.stringify(v.data?.summary));
+  check('FINANCE: parallel page loads agree on totals', views.every((v) => v.status === 200) && new Set(sums).size === 1, sums.join(' | '));
+  const list = views[0].data.transactions;
+  const byType = (t) => list.filter((x) => x.type === t).reduce((a, x) => a + x.amount, 0);
+  const sm = views[0].data.summary;
+  check('FINANCE: totals summed in the database match the records', sm.totalIncome === byType('income') && sm.totalReceivables === byType('debit_waiting') && sm.totalExpense === byType('expense'), JSON.stringify(sm));
+  const tx = list.find((x) => x.type === 'debit_waiting' && String(x.referenceId) === String(credit.data?._id));
+  const pays = await Promise.all([1, 2, 3].map(() => api('PATCH', `/transactions/${tx?._id}/pay`, { token: tokC })));
+  const paidOk = pays.filter((r) => r.status === 200);
+  check(`FINANCE: 3 parallel "mark paid" -> 1 success (got ${paidOk.length})`, paidOk.length === 1, pays.map((r) => r.status).join(','));
+  check('FINANCE: description marked [PAID] once', paidOk[0]?.data?.transaction?.description?.startsWith('[PAID] ') && !paidOk[0].data.transaction.description.startsWith('[PAID] [PAID]'), brief(paidOk[0] || pays[0]));
+}
+
+// ---------- CSV import with a cost column ----------
+{
+  const csv = `name,price,cost,barcode,quantity\nQA Csv Rice ${stamp},1800,1200,99${String(stamp).slice(-10)},5\nQA Csv Bad ${stamp},1000,1500,,1\nQA Csv NoCost ${stamp},700,,,2\n`;
+  const fd = new FormData();
+  fd.append('file', new Blob([csv], { type: 'text/csv' }), 'p.csv');
+  fd.append('mapping', JSON.stringify({ name: 'name', price: 'price', cost: 'cost', barcode: 'barcode', quantity: 'quantity' }));
+  const res = await fetch(BASE + '/products/import', { method: 'POST', headers: { Authorization: `Bearer ${tokC}` }, body: fd });
+  const data = await res.json().catch(() => null);
+  check('CSV: import with cost column -> 2 created, 1 rejected (cost above price)', res.status === 200 && data?.createdCount === 2 && data?.failedRecords?.some((f) => /cost/.test(f.error)), JSON.stringify(data).slice(0, 200));
+  check('CSV: reports products imported without a cost', data?.missingCostCount === 1, `missingCostCount=${data?.missingCostCount}`);
+  const prods = (await api('GET', '/products', { token: tokC })).data;
+  const rice = (Array.isArray(prods) ? prods : prods.products || []).find((p) => p.productName === `QA Csv Rice ${stamp}`);
+  check('CSV: cost price stored from the file', rice?.costPrice === 1200, `costPrice=${rice?.costPrice}`);
+}
+
+// ---------- Exchange rates: a stale offline rate does not replace today's ----------
+{
+  const cur = { baseCurrency: 'USD', targetCurrency: 'SSP' };
+  const set = await api('POST', '/currency/rate', { token: tokC, body: { ...cur, rate: 4000 } });
+  check('RATES: set current rate', set.status === 200 || set.status === 201, brief(set));
+  const old = new Date(Date.now() - 3 * 86400000).toISOString();
+  const sync = await api('POST', '/currency/batch-sync-rates', { token: tokC, body: { rates: [{ ...cur, rate: 1500, timestamp: old, offlineSyncId: `qa-rate-${stamp}` }] } });
+  const now = await api('GET', '/currency/rate/current?base=USD&target=SSP', { token: tokC });
+  check('RATES: older offline rate kept as history, current stays 4000', sync.status === 200 && now.data?.rate === 4000, `${brief(sync)} current=${now.data?.rate}`);
+  const fresh = await api('POST', '/currency/batch-sync-rates', { token: tokC, body: { rates: [{ ...cur, rate: 4100, timestamp: new Date().toISOString(), offlineSyncId: `qa-rate2-${stamp}` }] } });
+  const now2 = await api('GET', '/currency/rate/current?base=USD&target=SSP', { token: tokC });
+  check('RATES: a newer offline rate becomes current', fresh.status === 200 && now2.data?.rate === 4100, `current=${now2.data?.rate}`);
+}
+
 console.log(results.join('\n'));
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`QA_EMAILS ${emailA} ${emailB}`);
