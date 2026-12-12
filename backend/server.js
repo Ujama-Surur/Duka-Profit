@@ -268,8 +268,27 @@ app.get("/api/health", (req, res) => {
 
 // Serve frontend in production (exclude /api routes so API 404s work properly)
 if (process.env.NODE_ENV === "production") {
-  app.use(express.static(path.join(__dirname, "../frontend/dist")));
-  app.get(/^\/(?!api).*/, (req, res) => {
+  // PWA: the service worker, its manifest and index.html must always be
+  // re-checked, or installed apps never see a new version. Hashed build
+  // assets (assets/*) never change and can be cached for a year.
+  const NO_CACHE = /(^|\/)(sw\.js|workbox-[^/]*\.js|registerSW\.js|manifest\.webmanifest|index\.html)$/;
+  app.use(
+    express.static(path.join(__dirname, "../frontend/dist"), {
+      setHeaders(res, filePath) {
+        const p = filePath.replace(/\\/g, "/");
+        if (NO_CACHE.test(p)) {
+          res.setHeader("Cache-Control", "no-cache");
+        } else if (p.includes("/assets/")) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+        if (p.endsWith(".webmanifest")) {
+          res.setHeader("Content-Type", "application/manifest+json");
+        }
+      },
+    }),
+  );
+  app.get(/^\/(?!api|socket\.io).*/, (req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
     res.sendFile(path.join(__dirname, "../frontend/dist/index.html"));
   });
 }

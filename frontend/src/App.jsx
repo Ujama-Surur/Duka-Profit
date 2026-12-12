@@ -13,6 +13,7 @@ import "./i18n/index.js";
 import "./index.css";
 
 import ActivationScreen from "./components/ActivationScreen";
+import PwaManager from "./components/PwaManager";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/layout/LayoutEnhanced";
 import Landing from "./pages/Landing";
@@ -287,6 +288,9 @@ export default function App() {
             </Routes>
           </Suspense>
         </HashRouter>
+
+        {/* Install prompt + "new version" notice (web build only) */}
+        <PwaManager />
 
         <Toaster
           position="top-right"

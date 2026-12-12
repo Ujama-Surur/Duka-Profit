@@ -45,6 +45,7 @@
     "@vitejs/plugin-react": "^4.2.1",
     "electron": "^37.10.3",
     "electron-builder": "^26.0.12",
-    "vite": "^5.0.8"
+    "vite": "^5.0.8",
+    "vite-plugin-pwa": "^0.21.2"
   }
 }

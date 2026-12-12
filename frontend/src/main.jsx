@@ -1,6 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
+// Capture the install prompt as early as possible (it can fire before React mounts)
+import './utils/pwaInstall';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/plus-jakarta-sans';
 
@@ -39,19 +41,14 @@ ReactDOM.createRoot(document.getElementById('root')).render(
   </React.StrictMode>
 );
 
-if (
-  typeof window !== 'undefined' &&
-  'serviceWorker' in navigator &&
-  window.location.protocol.startsWith('http')
-) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js')
-      .then((reg) => {
-        console.log('ServiceWorker registered with scope:', reg.scope);
-      })
-      .catch((err) => {
-        console.warn('ServiceWorker registration failed:', err);
-      });
+// Service worker: registered by <PwaManager /> in production builds only.
+// In development, remove any worker left over from an older build: a cached
+// worker serving stale Vite files can load React twice and crash the app.
+if (import.meta.env.DEV && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then((regs) => {
+    if (!regs.length) return;
+    Promise.all(regs.map((r) => r.unregister()))
+      .then(() => (window.caches ? caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))) : null))
+      .then(() => window.location.reload());
   });
 }

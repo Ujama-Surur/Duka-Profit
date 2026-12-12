@@ -443,3 +443,9 @@
 @media (max-width: 768px) {
   .showMobileIcon { display: grid; }
 }
+
+.installBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

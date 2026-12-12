@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { syncPendingOperations } from '../../utils/api';
 import Logo from '../common/Logo';
 import NotificationsSimple from '../NotificationsSimple';
+import { useInstallPrompt } from '../../utils/pwaInstall';
 import styles from './LayoutEnhanced.module.css';
 import {
   TrendingUp,
@@ -94,6 +95,13 @@ const LayoutEnhanced = () => {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('duka_sidebar_collapsed') === '1');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const { canInstall, install } = useInstallPrompt();
+
+  // Lets floating UI (install/update cards) clear the mobile bottom tab bar
+  useEffect(() => {
+    document.body.dataset.tabbar = '1';
+    return () => { delete document.body.dataset.tabbar; };
+  }, []);
 
   const isAdmin = user?.role === 'admin';
   const hasPremiumAccess = isAdmin || isSubscriptionActive || hasEntitlement('CHECKOUT');
@@ -292,6 +300,19 @@ const LayoutEnhanced = () => {
                 <WifiOff size={13} aria-hidden="true" />
                 Offline
               </span>
+            )}
+
+            {canInstall && (
+              <button
+                type="button"
+                className={`btn btn-secondary btn-sm ${styles.installBtn}`}
+                onClick={install}
+                title="Install Duka Profit on this device"
+                aria-label="Install app"
+              >
+                <Download size={15} aria-hidden="true" />
+                <span className={styles.hideMobile}>Install app</span>
+              </button>
             )}
 
             <NotificationsSimple />
