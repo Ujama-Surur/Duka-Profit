@@ -1,6 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/plus-jakarta-sans';
 
 // Helps debugging blank/white screens by surfacing uncaught runtime errors.
 const showError = (title, err) => {

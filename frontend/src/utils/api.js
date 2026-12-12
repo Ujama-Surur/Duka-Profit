@@ -18,8 +18,15 @@ const pendingStore = localforage.createInstance({ name: "duka-pending" });
 // In Vite dev, `/api` is proxied by `vite.config.js`.
 // In Electron production (`file://.../dist/index.html`), that proxy does not exist,
 // so `/api` would point to a non-existent local path and fail.
+// Every backend router is mounted under `/api`, so make sure the production
+// base URL ends with it whether VITE_API_URL is "/api", "http://host:5000" or
+// "http://host:5000/api".
+const withApiSuffix = (url) => {
+  const trimmed = url.replace(/\/+$/, "");
+  return trimmed.endsWith("/api") ? trimmed : `${trimmed}/api`;
+};
 const apiBaseURL = import.meta.env.PROD
-  ? import.meta.env.VITE_API_URL || "http://localhost:5000"
+  ? withApiSuffix(import.meta.env.VITE_API_URL || "http://localhost:5000")
   : "/api";
 
 const api = axios.create({
@@ -31,6 +38,11 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem("duka_token");
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  // Lets the server compute "today", weeks and months on the shop's clock
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) config.headers['X-Timezone'] = tz;
+  } catch { /* older browsers: server falls back to SHOP_TIMEZONE */ }
   return config;
 });
 
@@ -59,6 +71,9 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       localStorage.removeItem("duka_token");
       localStorage.removeItem("duka_user");
+      // Let AuthContext clear its in-memory user too; otherwise PublicRoute
+      // bounces /login -> /dashboard -> 401 -> /login forever.
+      window.dispatchEvent(new Event("duka:unauthorized"));
       const hash = window.location.hash;
       if (!hash.includes("#/login") && !hash.includes("#/register")) {
         window.location.hash = "#/login";
@@ -101,6 +116,17 @@ export const formatTime = (date) => {
 };
 
 // Offline data management
+// Id of the signed-in account, used to tag queued offline operations so they
+// are only ever synced under the account that created them.
+const currentUserId = () => {
+  try {
+    const u = JSON.parse(localStorage.getItem("duka_user") || "null");
+    return u?._id || u?.id || null;
+  } catch {
+    return null;
+  }
+};
+
 export const offlineData = {
   async get(key) {
     try {
@@ -126,6 +152,7 @@ export const offlineData = {
       const pending = (await pendingStore.getItem("queue")) || [];
       pending.push({
         ...operation,
+        ownerId: currentUserId(),
         id: generateUUID(),
         timestamp: new Date().toISOString(),
       });
@@ -139,6 +166,19 @@ export const offlineData = {
       return (await pendingStore.getItem("queue")) || [];
     } catch {
       return [];
+    }
+  },
+  // Queued operations that belong to this user (untagged legacy ones count too)
+  async countPendingFor(userId) {
+    const queue = await this.getPendingQueue();
+    return queue.filter(op => !op.ownerId || op.ownerId === userId).length;
+  },
+  // Cached data only; the pending queue is kept so unsynced sales survive logout
+  async clearCache() {
+    try {
+      await offlineStore.clear();
+    } catch (e) {
+      console.error("Error clearing offline cache:", e);
     }
   },
   async clearQueue() {
@@ -159,7 +199,13 @@ export const offlineData = {
 
 // Sync pending operations when online
 export const syncPendingOperations = async () => {
-  const queue = await offlineData.getPendingQueue();
+  const me = currentUserId();
+  if (!me || !localStorage.getItem("duka_token")) return;
+
+  const fullQueue = await offlineData.getPendingQueue();
+  // Never send another account's offline sales with this account's token
+  const queue = fullQueue.filter(op => !op.ownerId || op.ownerId === me);
+  const otherAccounts = fullQueue.filter(op => op.ownerId && op.ownerId !== me);
   if (!queue.length) return;
 
   // Group operations by type
@@ -168,7 +214,7 @@ export const syncPendingOperations = async () => {
   const otherOps = queue.filter(op => !(op.url === '/sales' && op.method === 'post') && !(op.url === '/currency/rate' && op.method === 'post'));
 
   let synced = 0;
-  const remaining = [];
+  const remaining = [...otherAccounts];
 
   // Batch sync exchange rate operations
   if (rateOps.length > 0) {
@@ -208,25 +254,21 @@ export const syncPendingOperations = async () => {
       
       if (response.data.errors.length > 0) {
         toast.error(`${response.data.errors.length} sale(s) failed to sync`);
-        // Keep failed operations in queue
-        const failedIds = response.data.errors.map(e => e.sale);
-        salesOps.forEach(op => {
-          if (failedIds.some(failed => JSON.stringify(failed) === JSON.stringify(op.data))) {
-            remaining.push(op);
+        // Keep failed operations in queue, matched by their offlineSyncId
+        // (the server echoes back the payload it received, which includes it).
+        const failedSyncIds = new Set(response.data.errors.map(e => e.sale?.offlineSyncId));
+        salesData.forEach((payload, i) => {
+          if (failedSyncIds.has(payload.offlineSyncId)) {
+            remaining.push({ ...salesOps[i], id: payload.offlineSyncId });
           }
         });
       }
     } catch (err) {
       console.error('Batch sync error:', err);
-      // If batch sync fails, fall back to individual sync
-      for (const op of salesOps) {
-        try {
-          await api[op.method](op.url, op.data);
-          synced++;
-        } catch {
-          remaining.push(op);
-        }
-      }
+      // Keep everything queued and retry later. Batch sync is idempotent via
+      // offlineSyncId; re-sending one by one through POST /sales is not, and
+      // could record the same sale twice if the batch partly succeeded.
+      salesOps.forEach(op => remaining.push(op));
     }
   }
 
@@ -240,11 +282,14 @@ export const syncPendingOperations = async () => {
     }
   }
 
-  if (synced > 0) {
-    if (remaining.length === 0) {
-      await offlineData.clearQueue();
-    } else {
-      await pendingStore.setItem("queue", remaining);
-    }
+  // Keep anything queued while this sync was running
+  const latest = await offlineData.getPendingQueue();
+  const seen = new Set(fullQueue.map(op => op.id));
+  const final = [...remaining, ...latest.filter(op => !seen.has(op.id))];
+
+  if (final.length === 0) {
+    await offlineData.clearQueue();
+  } else {
+    await pendingStore.setItem("queue", final);
   }
 };

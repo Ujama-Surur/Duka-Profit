@@ -36,6 +36,7 @@ export default function Dashboard() {
   const [recentSales, setRecentSales] = useState([]);
   const [currencyProtection, setCurrencyProtection] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
 
   useEffect(() => {
     loadDashboard();
@@ -102,18 +103,18 @@ export default function Dashboard() {
   }
 
   // Check if onboarding should be shown
-  const hasCompletedOnboarding = localStorage.getItem('duka_onboarding_completed');
+  const hasCompletedOnboarding = localStorage.getItem(`duka_onboarding_completed_${user?._id || user?.id || 'anon'}`);
   const hasProducts = stats?.totalProducts > 0;
   const hasSales = stats?.totalSales > 0;
   
-  const showOnboarding = !hasCompletedOnboarding && (!hasProducts || !hasSales);
+  const showOnboarding = !onboardingDismissed && !hasCompletedOnboarding && (!hasProducts || !hasSales);
 
   if (showOnboarding) {
     return (
       <Onboarding 
         user={user}
         onComplete={() => {
-          console.log('Onboarding completed');
+          setOnboardingDismissed(true);
         }}
       />
     );
@@ -171,7 +172,7 @@ export default function Dashboard() {
       {/* Stats Grid */}
       <div className={styles.statsGrid}>
         <StatCard
-          icon={<DollarSign size={22} />}
+          icon={<DollarSign size={16} />}
           label={t('todayProfit')}
           value={formatCurrency(stats?.todayProfit || 0)}
           change={stats?.todayChange}
@@ -179,7 +180,7 @@ export default function Dashboard() {
           delay={1}
         />
         <StatCard
-          icon={<Calendar size={22} />}
+          icon={<Calendar size={16} />}
           label={t('weeklyProfit')}
           value={formatCurrency(stats?.weeklyProfit || 0)}
           change={stats?.weeklyChange}
@@ -187,7 +188,7 @@ export default function Dashboard() {
           delay={2}
         />
         <StatCard
-          icon={<CalendarDays size={22} />}
+          icon={<CalendarDays size={16} />}
           label={t('monthlyProfit')}
           value={formatCurrency(stats?.monthlyProfit || 0)}
           change={stats?.monthlyChange}
@@ -195,10 +196,10 @@ export default function Dashboard() {
           delay={3}
         />
         <StatCard
-          icon={<ShoppingCart size={22} />}
-          label={t('totalSales')}
+          icon={<ShoppingCart size={16} />}
+          label={t('todaySales')}
           value={stats?.todaySalesCount || 0}
-          suffix="orders today"
+          suffix="transactions"
           color="sky"
           delay={4}
         />
@@ -222,7 +223,7 @@ export default function Dashboard() {
             <ShoppingBag size={22} />
           </div>
           <div>
-            <p className={styles.bestProductLabel}>{t('bestSelling')} Top Performer</p>
+            <p className={styles.bestProductLabel}>{t('bestSelling')}</p>
             <p className={styles.bestProductName}>{stats.bestProduct.name}</p>
           </div>
           <div className={styles.bestProductStats}>
@@ -328,101 +329,25 @@ export default function Dashboard() {
 }
 
 function StatCard({ icon, label, value, change, color = 'emerald', delay, suffix }) {
-  const colorMap = {
-    emerald: {
-      bg: '#FFFFFF',
-      iconBg: '#ECFDF5',
-      iconColor: '#059669',
-      border: '1px solid #E2E8F0',
-      badgeBg: '#DCFCE7',
-      badgeColor: '#047857'
-    },
-    amber: {
-      bg: '#FFFFFF',
-      iconBg: '#FFFBEB',
-      iconColor: '#D97706',
-      border: '1px solid #E2E8F0',
-      badgeBg: '#FEF3C7',
-      badgeColor: '#B45309'
-    },
-    sky: {
-      bg: '#FFFFFF',
-      iconBg: '#F0F9FF',
-      iconColor: '#0284C7',
-      border: '1px solid #E2E8F0',
-      badgeBg: '#E0F2FE',
-      badgeColor: '#0369A1'
-    },
-  };
-  const c = colorMap[color] || colorMap.emerald;
-
+  // Render "5,700 RWF" as a large amount with a smaller currency code, so long
+  // amounts stay on one line in narrow cards.
+  const text = String(value);
+  const m = text.match(/^(.*\d)\s+([A-Z]{3})$/);
   return (
-    <div
-      className={`card-interactive animate-fade-in animate-delay-${delay}`}
-      style={{
-        background: c.bg,
-        border: c.border,
-        borderRadius: 'var(--radius-lg)',
-        padding: '22px',
-        boxShadow: 'var(--shadow-sm)',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between'
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-        <div style={{
-          width: 44, height: 44,
-          background: c.iconBg,
-          color: c.iconColor,
-          borderRadius: 'var(--radius-md)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
-        }}>
-          {icon}
-        </div>
-        {change !== undefined && (
-          <span style={{
-            fontSize: '11px',
-            fontWeight: 700,
-            color: change >= 0 ? '#047857' : '#B91C1C',
-            background: change >= 0 ? '#DCFCE7' : '#FEE2E2',
-            padding: '3px 8px',
-            borderRadius: '999px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '3px'
-          }}>
-            {change >= 0 ? '↑' : '↓'} {Math.abs(change)}%
+    <div className={`${styles.statCard} animate-fade-in animate-delay-${delay}`} data-tone={color}>
+      <div className={styles.statTop}>
+        <span className={styles.statIcon} aria-hidden="true">{icon}</span>
+        <span className={styles.statLabel}>{label}</span>
+        {change !== undefined && change !== null && (
+          <span className={`${styles.statChange} ${change >= 0 ? styles.up : styles.down}`}>
+            {change >= 0 ? '▲' : '▼'} {Math.abs(change)}%
           </span>
         )}
       </div>
-
-      <div>
-        <p style={{
-          fontSize: '12px',
-          color: 'var(--text-muted)',
-          fontWeight: 700,
-          fontFamily: 'var(--font-display)',
-          textTransform: 'uppercase',
-          letterSpacing: '0.05em',
-          marginBottom: 4
-        }}>
-          {label}
-        </p>
-        <p style={{
-          fontFamily: 'var(--font-display)',
-          fontWeight: 800,
-          fontSize: '24px',
-          color: 'var(--text)',
-          lineHeight: 1.15,
-          fontVariantNumeric: 'tabular-nums',
-          letterSpacing: '-0.02em'
-        }}>
-          {value}
-        </p>
-        {suffix && <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 4 }}>{suffix}</p>}
-      </div>
+      <p className={styles.statValue}>
+        {m ? (<>{m[1]}<span className={styles.statCurrency}>{m[2]}</span></>) : text}
+      </p>
+      {suffix && <p className={styles.statSuffix}>{suffix}</p>}
     </div>
   );
 }

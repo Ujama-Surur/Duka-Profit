@@ -37,6 +37,14 @@ export default function CategoriesUnits() {
   const [abbreviation, setAbbreviation] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Close modal on Escape
+  useEffect(() => {
+    if (!showModal) return;
+    const onKey = (e) => { if (e.key === 'Escape') setShowModal(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showModal]);
+
   useEffect(() => {
     loadData();
   }, []);
@@ -300,10 +308,10 @@ export default function CategoriesUnits() {
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: 4 }}>
-                  <button className="btn btn-ghost btn-icon btn-sm" onClick={() => handleOpenEdit(unit)} title="Edit">
+                  <button className="btn btn-ghost btn-icon btn-sm" onClick={() => handleOpenEdit(unit)} title="Edit" aria-label={`Edit unit type ${unit.name}`}>
                     <Pencil size={14} />
                   </button>
-                  <button className="btn btn-ghost btn-icon btn-sm" onClick={() => handleDelete(unit._id)} style={{ color: 'var(--red)' }} title="Delete">
+                  <button className="btn btn-ghost btn-icon btn-sm" onClick={() => handleDelete(unit._id)} style={{ color: 'var(--red)' }} title="Delete" aria-label={`Delete unit type ${unit.name}`}>
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -316,20 +324,21 @@ export default function CategoriesUnits() {
       {/* Edit/Add Modal */}
       {showModal && (
         <div className="modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '450px' }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="catunit-modal-title" onClick={e => e.stopPropagation()} style={{ maxWidth: '450px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
-              <h2 style={{ fontSize: 18, fontWeight: 800 }}>
+              <h2 id="catunit-modal-title" style={{ fontSize: 18, fontWeight: 800 }}>
                 {editItem ? 'Edit' : 'Add'} {activeTab === 'categories' ? 'Category' : 'Unit Type'}
               </h2>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowModal(false)}>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setShowModal(false)} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
 
             <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="form-group">
-                <label className="form-label">Name</label>
+                <label className="form-label" htmlFor="catunit-name">Name</label>
                 <input
+                  id="catunit-name"
                   className="form-input"
                   value={name}
                   onChange={e => setName(e.target.value)}
@@ -340,8 +349,9 @@ export default function CategoriesUnits() {
 
               {activeTab === 'categories' ? (
                 <div className="form-group">
-                  <label className="form-label">Description</label>
+                  <label className="form-label" htmlFor="catunit-description">Description</label>
                   <textarea
+                    id="catunit-description"
                     className="form-input"
                     value={description}
                     onChange={e => setDescription(e.target.value)}
@@ -351,8 +361,9 @@ export default function CategoriesUnits() {
                 </div>
               ) : (
                 <div className="form-group">
-                  <label className="form-label">Abbreviation (Optional)</label>
+                  <label className="form-label" htmlFor="catunit-abbreviation">Abbreviation (Optional)</label>
                   <input
+                    id="catunit-abbreviation"
                     className="form-input"
                     value={abbreviation}
                     onChange={e => setAbbreviation(e.target.value)}

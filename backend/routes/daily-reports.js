@@ -4,18 +4,27 @@ const { startOfDay, endOfDay } = require('date-fns');
 const DailyReport = require('../models/DailyReport');
 const { protect } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
+const { getShopTimeZone, inZone, zonedDay } = require('../utils/shopTime');
+
+const plain = (d) => new Date(d.getTime());
 
 const router = express.Router();
 router.use(protect);
 
-function normalizeDate(dateInput) {
-  if (!dateInput) return startOfDay(new Date());
+// Midnight of the report's calendar day in the shop's time zone
+function normalizeDate(dateInput, tz) {
+  if (!dateInput) return plain(startOfDay(inZone(tz)));
   if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateInput)) {
     const [y, m, d] = dateInput.slice(0, 10).split('-').map(Number);
-    return startOfDay(new Date(y, m - 1, d));
+    return plain(zonedDay(tz, y, m, d));
   }
-  return startOfDay(new Date(dateInput));
+  return plain(startOfDay(inZone(tz, new Date(dateInput))));
 }
+
+const withoutDate = ({ date, ...rest }) => rest;
+
+// End of that shop day
+const dayEnd = (date, tz) => plain(endOfDay(inZone(tz, date)));
 
 function parseCash(cash = {}) {
   return {
@@ -59,8 +68,9 @@ router.get('/', [
 
     if (from || to) {
       filter.date = {};
-      if (from) filter.date.$gte = startOfDay(new Date(from));
-      if (to) filter.date.$lte = endOfDay(new Date(to));
+      const tz = getShopTimeZone(req);
+      if (from) filter.date.$gte = normalizeDate(from, tz);
+      if (to) filter.date.$lte = dayEnd(normalizeDate(to, tz), tz);
     }
 
     const [reports, total] = await Promise.all([
@@ -91,10 +101,11 @@ router.get('/by-date', [
   validate,
 ], async (req, res, next) => {
   try {
-    const date = normalizeDate(req.query.date);
+    const tz = getShopTimeZone(req);
+    const date = normalizeDate(req.query.date, tz);
     const report = await DailyReport.findOne({
       userId: req.user._id,
-      date: { $gte: date, $lte: endOfDay(date) },
+      date: { $gte: date, $lte: dayEnd(date, tz) },
     });
 
     if (!report) {
@@ -146,7 +157,8 @@ router.post('/', [
 ], async (req, res, next) => {
   try {
     const userId = req.user._id;
-    const date = normalizeDate(req.body.date);
+    const tz = getShopTimeZone(req);
+    const date = normalizeDate(req.body.date, tz);
     const payload = {
       userId,
       date,
@@ -157,9 +169,16 @@ router.post('/', [
       notes: (req.body.notes || '').trim(),
     };
 
+    // Match the whole shop day, so a report saved before a time-zone change
+    // is updated instead of duplicated
+    const existing = await DailyReport.findOne({
+      userId,
+      date: { $gte: date, $lte: dayEnd(date, tz) },
+    }).select('_id');
+
     const report = await DailyReport.findOneAndUpdate(
-      { userId, date },
-      payload,
+      existing ? { _id: existing._id, userId } : { userId, date },
+      existing ? withoutDate(payload) : payload,
       { new: true, upsert: true, setDefaultsOnInsert: true, runValidators: true }
     );
 
@@ -190,7 +209,7 @@ router.put('/:id', [
       return res.status(404).json({ message: 'Daily report not found' });
     }
 
-    if (req.body.date) report.date = normalizeDate(req.body.date);
+    if (req.body.date) report.date = normalizeDate(req.body.date, getShopTimeZone(req));
     report.openingAmount = parseFloat(req.body.openingAmount) || 0;
     report.cash = parseCash(req.body.cash);
     report.momoAmounts = parseMomoAmounts(req.body.momoAmounts);

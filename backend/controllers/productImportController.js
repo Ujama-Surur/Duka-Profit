@@ -1,6 +1,7 @@
 const csv = require('csv-parser');
 const { Readable } = require('stream');
 const Product = require('../models/Product');
+const { getRemainingProductSlots, FREE_PRODUCT_LIMIT } = require('../services/entitlementService');
 
 const parseCsvBuffer = (buffer) =>
   new Promise((resolve, reject) => {
@@ -108,20 +109,22 @@ const importProductsCsv = async (req, res) => {
           continue;
         }
         if (replaceExisting) {
+          // Only overwrite what the CSV actually provides. The CSV has no cost
+          // or category column, so keep the product's existing cost price
+          // (resetting it to 0 made every later sale look like 100% profit),
+          // category and expiry date.
           const setPayload = {
             productName: record.name,
             sellingPrice: record.price,
-            costPrice: 0,
             quantity: record.quantity,
             stock: record.quantity,
-            ...(record.expiryDate ? { expirationDate: record.expiryDate, category: 'food' } : { category: 'other' }),
+            ...(record.expiryDate ? { expirationDate: record.expiryDate, category: 'food' } : {}),
           };
           updateOps.push({
             updateOne: {
               filter: { _id: existing._id, userId },
               update: {
                 $set: setPayload,
-                ...(record.expiryDate ? {} : { $unset: { expirationDate: 1 } }),
               },
             },
           });
@@ -142,6 +145,20 @@ const importProductsCsv = async (req, res) => {
         category: record.expiryDate ? 'food' : 'other',
         ...(record.barcode ? { barcode: record.barcode } : {}),
         ...(record.expiryDate ? { expirationDate: record.expiryDate } : {}),
+      });
+    }
+
+    // Free plan product limit: create only as many new products as slots allow
+    const remainingSlots = await getRemainingProductSlots(req.user);
+    if (createDocs.length > remainingSlots) {
+      const overflow = createDocs.splice(remainingSlots);
+      overflow.forEach((doc) => {
+        failedRecords.push({
+          row: validRecords.find((r) => r.name === doc.productName && r.barcode === doc.barcode)?.row || null,
+          name: doc.productName,
+          barcode: doc.barcode,
+          error: `Free plan limit of ${FREE_PRODUCT_LIMIT} products reached. Upgrade to import more.`,
+        });
       });
     }
 

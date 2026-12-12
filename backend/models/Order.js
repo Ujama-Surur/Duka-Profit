@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 
 const orderItemSchema = new mongoose.Schema({
@@ -58,7 +59,6 @@ const orderSchema = new mongoose.Schema({
   orderNumber: {
     type: String,
     required: true,
-    unique: true,
   },
   items: [orderItemSchema],
   status: {
@@ -90,17 +90,25 @@ const orderSchema = new mongoose.Schema({
   timestamps: true,
 });
 
-// Auto-generate order number
-orderSchema.pre('validate', async function(next) {
+// Order numbers are unique per shop, not across all shops
+orderSchema.index({ userId: 1, orderNumber: 1 }, { unique: true });
+
+// Unambiguous characters only (no 0/O, 1/I)
+const ORDER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+orderSchema.statics.generateOrderNumber = function(date = new Date()) {
+  const dateStr = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+  const bytes = crypto.randomBytes(5);
+  let code = '';
+  for (const b of bytes) code += ORDER_CODE_ALPHABET[b % ORDER_CODE_ALPHABET.length];
+  return `ORD-${dateStr}-${code}`;
+};
+
+// Auto-generate order number. A random code (instead of count + 1) never
+// repeats after an order is deleted and cannot race with a parallel create.
+orderSchema.pre('validate', function(next) {
   if (this.isNew && !this.orderNumber) {
-    try {
-      const count = await mongoose.model('Order').countDocuments({ userId: this.userId });
-      const date = new Date();
-      const dateStr = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
-      this.orderNumber = `ORD-${dateStr}-${String(count + 1).padStart(4, '0')}`;
-    } catch (err) {
-      return next(err);
-    }
+    this.orderNumber = this.constructor.generateOrderNumber();
   }
   next();
 });

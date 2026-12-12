@@ -32,9 +32,11 @@ const requireActiveSubscription = async (req, res, next) => {
 
 /**
  * Middleware factory: Requires that the user possesses access to a specific feature entitlement.
- * @param {string} featureName e.g. 'CHECKOUT', 'STOCK_IN', 'PROFIT_REPORTS'
+ * @param {string|string[]} featureName e.g. 'CHECKOUT', or ['CURRENCY_PROTECTION', 'CHECKOUT']
+ *   (an array means ANY of the listed features grants access)
  */
 const requireEntitlement = (featureName) => {
+  const anyOf = Array.isArray(featureName) ? featureName : [featureName];
   return async (req, res, next) => {
     try {
       if (!req.user) {
@@ -45,12 +47,12 @@ const requireEntitlement = (featureName) => {
         return next();
       }
 
-      const allowed = await hasAccess(req.user._id, featureName);
-      if (!allowed) {
+      const { entitlements = [] } = (await getUserEntitlements(req.user._id)) || {};
+      if (!anyOf.some((f) => entitlements.includes(f))) {
         return res.status(403).json({
           code: 'UPGRADE_REQUIRED',
-          feature: featureName,
-          message: `This feature (${featureName}) requires an active Duka Profit subscription. Please upgrade your plan.`,
+          feature: anyOf[0],
+          message: `This feature (${anyOf[0]}) requires an active Duka Profit subscription. Please upgrade your plan.`,
         });
       }
 

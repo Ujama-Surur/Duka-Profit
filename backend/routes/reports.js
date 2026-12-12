@@ -8,10 +8,14 @@ const {
 } = require('date-fns');
 const Sale = require('../models/Sale');
 const { protect } = require('../middleware/auth');
+const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
+const { getShopTimeZone, inZone, dayKey } = require('../utils/shopTime');
 
 const router = express.Router();
 router.use(protect);
+// Pro feature: blocked for the free plan on the server, not only in the UI
+router.use(requireEntitlement('PROFIT_REPORTS'));
 
 // GET /api/reports?period=day|week|month|year
 router.get('/', [
@@ -21,7 +25,9 @@ router.get('/', [
   try {
     const { period = 'week' } = req.query;
     const userId = req.user._id;
-    const now = new Date();
+    // All boundaries and buckets follow the shop's time zone
+    const tz = getShopTimeZone(req);
+    const now = inZone(tz);
 
     // Determine date range
     let startDate, endDate;
@@ -47,7 +53,7 @@ router.get('/', [
     // Fetch all sales in range
     const sales = await Sale.find({
       userId,
-      createdAt: { $gte: startDate, $lte: endDate },
+      createdAt: { $gte: new Date(startDate.getTime()), $lte: new Date(endDate.getTime()) },
     })
       .populate('productId', 'productName category costPrice sellingPrice')
       .sort({ createdAt: -1 })
@@ -101,7 +107,7 @@ router.get('/', [
     if (period === 'day') {
       // Hourly breakdown
       for (let h = 0; h < 24; h++) {
-        const hourSales = normalizedSales.filter(s => new Date(s.createdAt).getHours() === h);
+        const hourSales = normalizedSales.filter(s => inZone(tz, new Date(s.createdAt)).getHours() === h);
         chartData.push({
           label: `${h.toString().padStart(2, '0')}:00`,
           revenue: hourSales.reduce((sum, s) => sum + s.revenue, 0),
@@ -113,7 +119,7 @@ router.get('/', [
       const days = eachDayOfInterval({ start: startDate, end: endDate });
       for (const day of days) {
         const daySales = normalizedSales.filter(s =>
-          new Date(s.createdAt).toDateString() === day.toDateString()
+          dayKey(tz, s.createdAt) === dayKey(tz, day)
         );
         chartData.push({
           label: format(day, 'EEE'),
@@ -124,13 +130,15 @@ router.get('/', [
     } else if (period === 'month') {
       // Weekly buckets
       for (let week = 1; week <= 5; week++) {
-        const weekStart = new Date(startDate);
+        const weekStart = inZone(tz, startDate);
         weekStart.setDate((week - 1) * 7 + 1);
-        const weekEnd = new Date(startDate);
-        weekEnd.setDate(week * 7);
+        // Exclusive upper bound = start of the next week, so the last day of
+        // each week (7th, 14th, 21st, 28th) is fully included.
+        const nextWeekStart = inZone(tz, startDate);
+        nextWeekStart.setDate(week * 7 + 1);
         const weekSales = normalizedSales.filter(s => {
           const d = new Date(s.createdAt);
-          return d >= weekStart && d <= weekEnd;
+          return d >= weekStart && d < nextWeekStart;
         });
         if (weekSales.length > 0 || week <= 4) {
           chartData.push({
@@ -145,7 +153,7 @@ router.get('/', [
       const months = eachMonthOfInterval({ start: startDate, end: endDate });
       for (const month of months) {
         const monthSales = normalizedSales.filter(s => {
-          const d = new Date(s.createdAt);
+          const d = inZone(tz, new Date(s.createdAt));
           return d.getMonth() === month.getMonth() && d.getFullYear() === month.getFullYear();
         });
         chartData.push({

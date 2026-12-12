@@ -29,34 +29,47 @@ const io = new Server(server, {
 // Store connected scanner devices
 const connectedScanners = new Map();
 
-// Socket.IO middleware for validation
+// Socket.IO authentication. The shop (userId) always comes from a verified
+// token, never from what the client claims:
+//  - phone scanners present the short-lived pairing token from the QR code
+//  - the desktop app presents the user's normal login token
+const jwt = require("jsonwebtoken");
 io.use((socket, next) => {
-  const { deviceId, deviceName, type, userId } = socket.handshake.auth;
-
-  // Validate scanner connection
-  if (type === "scanner") {
-    if (!deviceId) {
-      return next(new Error("Device ID is required"));
+  const { deviceId, deviceName, type, pairingToken, token } = socket.handshake.auth || {};
+  try {
+    if (type === "scanner") {
+      if (!deviceId) return next(new Error("Device ID is required"));
+      const decoded = jwt.verify(String(pairingToken || ""), process.env.JWT_SECRET);
+      if (decoded.typ !== "scanner_pairing" || !decoded.sub) {
+        return next(new Error("Invalid pairing code"));
+      }
+      socket.userId = String(decoded.sub);
+      socket.deviceId = String(deviceId).slice(0, 100);
+      socket.deviceName = String(deviceName || "Unknown Device").slice(0, 100);
+      socket.isScannerDevice = true;
+    } else {
+      const decoded = jwt.verify(String(token || ""), process.env.JWT_SECRET);
+      if (!decoded.id) return next(new Error("Authentication required"));
+      socket.userId = String(decoded.id);
     }
-    socket.deviceId = deviceId;
-    socket.deviceName = deviceName || "Unknown Device";
-    socket.isScannerDevice = true;
+  } catch {
+    return next(new Error(type === "scanner"
+      ? "Pairing code expired or invalid. Scan a new QR code."
+      : "Authentication required"));
   }
-  socket.userId = userId || null;
   socket.clientType = type || "client";
   next();
 });
 
 io.on("connection", (socket) => {
-  const userRoom = socket.userId ? `merchant_${socket.userId}` : null;
-  if (userRoom) {
-    socket.join(userRoom);
-  }
+  // Every socket is authenticated, so it always belongs to one merchant room
+  const userRoom = `merchant_${socket.userId}`;
+  socket.join(userRoom);
 
   // Get list of connected scanners (scoped to merchant room if userId is present)
   socket.on("scanner:list", () => {
     const scanners = Array.from(connectedScanners.values())
-      .filter((s) => !socket.userId || s.userId === socket.userId)
+      .filter((s) => s.userId === socket.userId)
       .map((s) => ({
         deviceId: s.deviceId,
         deviceName: s.deviceName,
@@ -84,11 +97,7 @@ io.on("connection", (socket) => {
       connectedScanners.set(socket.id, scannerInfo);
 
       // Notify clients in the merchant room that scanner is ready
-      if (userRoom) {
-        io.to(userRoom).emit("scanner:connected", scannerInfo);
-      } else {
-        io.emit("scanner:connected", scannerInfo);
-      }
+      io.to(userRoom).emit("scanner:connected", scannerInfo);
       socket.emit("scanner:ready", {
         message: "Scanner device connected and ready",
       });
@@ -112,11 +121,7 @@ io.on("connection", (socket) => {
       };
 
       // Broadcast to clients in merchant room
-      if (userRoom) {
-        io.to(userRoom).emit("barcode:scanned", scanPayload);
-      } else {
-        io.emit("barcode:scanned", scanPayload);
-      }
+      io.to(userRoom).emit("barcode:scanned", scanPayload);
     });
 
     // Scanner disconnects
@@ -127,11 +132,7 @@ io.on("connection", (socket) => {
           deviceId: scanner.deviceId,
           socketId: socket.id,
         };
-        if (userRoom) {
-          io.to(userRoom).emit("scanner:disconnected", discPayload);
-        } else {
-          io.emit("scanner:disconnected", discPayload);
-        }
+        io.to(userRoom).emit("scanner:disconnected", discPayload);
         connectedScanners.delete(socket.id);
       }
     });
@@ -145,11 +146,7 @@ io.on("connection", (socket) => {
           error: error?.message || "Unknown error",
           timestamp: new Date(),
         };
-        if (userRoom) {
-          io.to(userRoom).emit("scanner:error", errPayload);
-        } else {
-          io.emit("scanner:error", errPayload);
-        }
+        io.to(userRoom).emit("scanner:error", errPayload);
       }
     });
   }
@@ -172,10 +169,36 @@ app.use(
   }),
 );
 
+// Behind a reverse proxy / load balancer every request would otherwise share
+// the proxy's IP and one busy shop could lock everyone out. Set TRUST_PROXY to
+// the number of proxy hops (usually 1) when deployed behind one.
+if (process.env.TRUST_PROXY) {
+  const tp = process.env.TRUST_PROXY;
+  app.set("trust proxy", /^\d+$/.test(tp) ? parseInt(tp, 10) : tp === "true" ? true : tp);
+}
+
+// Signed-in requests are limited per account, anonymous ones per IP, so shops
+// behind the same NAT or proxy don't share one budget.
+const keyByUserOrIp = (req) => {
+  const header = req.headers.authorization;
+  if (header && header.startsWith("Bearer ")) {
+    try {
+      const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET);
+      if (decoded && decoded.id) return `user:${decoded.id}`;
+    } catch {
+      // invalid/expired token: fall back to IP
+    }
+  }
+  return `ip:${req.ip}`;
+};
+
 // Rate limiting
 const limiter = rateLimit({
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
-  max: parseInt(process.env.RATE_LIMIT_MAX) || 100,
+  // A busy till (sales, stock lookups, dashboard refreshes, offline sync)
+  // easily makes more than 100 calls in 15 minutes.
+  max: parseInt(process.env.RATE_LIMIT_MAX) || 600,
+  keyGenerator: keyByUserOrIp,
   message: { message: "Too many requests, please try again later." },
   standardHeaders: true,
   legacyHeaders: false,
@@ -230,7 +253,7 @@ app.use("/api/transactions", require("./routes/transactions"));
 app.use("/api/plans", require("./routes/plans"));
 app.use("/api/subscriptions", require("./routes/subscriptions"));
 app.use("/api/payments", require("./routes/payments"));
-app.use("/uploads/receipts", express.static(path.join(__dirname, "uploads/receipts")));
+// Payment receipts are served only via GET /api/payments/:id/receipt (owner or admin)
 app.use("/api/daily-reports", require("./routes/daily-reports"));
 app.use("/api/currency", require("./routes/currency"));
 

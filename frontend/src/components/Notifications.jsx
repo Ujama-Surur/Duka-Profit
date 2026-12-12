@@ -75,8 +75,21 @@ const Notifications = () => {
 
   return (
     <div className={styles.notificationsContainer}>
-      <div className={styles.notificationBell} onClick={() => setShowDetails(!showDetails)}>
-        <span style={{ fontSize: '20px' }}>🔔</span>
+      <div
+        className={styles.notificationBell}
+        onClick={() => setShowDetails(!showDetails)}
+        role="button"
+        tabIndex={0}
+        aria-label={`Notifications${alerts.length > 0 ? ` (${alerts.length})` : ''}`}
+        aria-expanded={showDetails}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setShowDetails(!showDetails);
+          }
+        }}
+      >
+        <span style={{ fontSize: '20px' }} aria-hidden="true">🔔</span>
         {alerts.length > 0 && (
           <span className={styles.notificationBadge}>{alerts.length}</span>
         )}
@@ -87,8 +100,10 @@ const Notifications = () => {
           <div className={styles.notificationHeader}>
             <h3>Notifications</h3>
             <button 
+              type="button"
               onClick={() => setShowDetails(false)}
               className={styles.closeButton}
+              aria-label="Close notifications"
             >
               ×
             </button>

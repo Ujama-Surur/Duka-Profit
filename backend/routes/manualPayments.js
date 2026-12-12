@@ -6,8 +6,7 @@ const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const { body, param, query } = require('express-validator');
 
-const { protect } = require('../middleware/auth');
-const { adminOnly } = require('../middleware/adminAuth');
+const { protect, adminOnly } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 
 const PaymentRequest = require('../models/PaymentRequest');
@@ -15,6 +14,8 @@ const Payment = require('../models/Payment');
 const License = require('../models/License');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const SubscriptionPlan = require('../models/SubscriptionPlan');
+const { grantPaidSubscription } = require('../services/subscriptionGrant');
 
 const { plans, getPaymentInstructions } = require('../config/plans');
 const { generateLicenseKey } = require('../utils/licenseGenerator');
@@ -237,6 +238,42 @@ router.get('/payments/mine', protect, async (req, res) => {
   }
 });
 
+// GET /api/payments/:id/receipt - Receipt image, only for the payer or an admin.
+// Receipts contain phone numbers and transaction details, so they are no
+// longer served from a public static folder.
+router.get(
+  '/payments/:id/receipt',
+  protect,
+  [param('id').isMongoId()],
+  validate,
+  async (req, res) => {
+    try {
+      const request = await PaymentRequest.findById(req.params.id).select('user screenshotUrl').lean();
+      if (!request || !request.screenshotUrl) {
+        return res.status(404).json({ message: 'Receipt not found.' });
+      }
+
+      const isOwner = String(request.user) === String(req.user._id);
+      if (!isOwner && req.user.role !== 'admin') {
+        return res.status(404).json({ message: 'Receipt not found.' });
+      }
+
+      // Only ever serve a bare file name from the receipts folder
+      const fileName = path.basename(request.screenshotUrl);
+      const filePath = path.join(UPLOAD_DIR, fileName);
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ message: 'Receipt file is missing.' });
+      }
+
+      res.set('Cache-Control', 'private, no-store');
+      return res.sendFile(filePath);
+    } catch (err) {
+      console.error('Failed to serve receipt:', err);
+      return res.status(500).json({ message: 'Failed to load receipt.' });
+    }
+  }
+);
+
 // ==========================================
 // 3. ADMIN ENDPOINTS
 // ==========================================
@@ -326,16 +363,24 @@ router.patch(
   [param('id').isMongoId().withMessage('Valid payment request ID is required.'), validate],
   async (req, res) => {
     try {
-      const request = await PaymentRequest.findById(req.params.id);
+      // Atomically claim the request: of two concurrent approvals only one
+      // gets it, so a payment can never issue two keys / two subscriptions.
+      const request = await PaymentRequest.findOneAndUpdate(
+        { _id: req.params.id, status: 'pending' },
+        { $set: { status: 'approved', reviewedBy: req.user._id, reviewedAt: new Date(), rejectReason: null } },
+        { new: true }
+      );
       if (!request) {
-        return res.status(404).json({ message: 'Payment request not found.' });
-      }
-
-      // Idempotency: cannot approve twice
-      if (request.status === 'approved') {
+        const existing = await PaymentRequest.findById(req.params.id);
+        if (!existing) {
+          return res.status(404).json({ message: 'Payment request not found.' });
+        }
+        // Idempotency: cannot approve twice
         return res.status(400).json({
-          message: 'Payment request has already been approved. Cannot approve twice.',
-          licenseKey: request.licenseKey,
+          message: existing.status === 'approved'
+            ? 'Payment request has already been approved. Cannot approve twice.'
+            : `Payment request is ${existing.status} and cannot be approved.`,
+          licenseKey: existing.licenseKey,
         });
       }
 
@@ -354,34 +399,50 @@ router.patch(
         attempts++;
       }
 
-      const expiresAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
+      let license;
+      let subscription;
+      try {
+        // Grant the paid plan right away: approval itself upgrades the
+        // customer (previously it only issued a key, and the customer stayed
+        // on the free plan).
+        const planDoc =
+          (await SubscriptionPlan.findOne({ slug: request.plan })) ||
+          (await SubscriptionPlan.findOne({ slug: 'monthly' }));
+        ({ subscription } = await grantPaidSubscription({
+          userId: request.user,
+          planId: planDoc._id,
+          durationDays,
+          provider: 'manual',
+          source: 'PAYMENT',
+        }));
 
-      // Create License
-      const license = await License.create({
-        key: licenseKey,
-        type: planType,
-        status: 'active',
-        assignedTo: request.user,
-        plan: request.plan,
-        paymentRequest: request._id,
-        expiresAt,
-      });
+        // The license key is kept as the customer's receipt / proof of
+        // purchase. It is already redeemed for this account.
+        license = await License.create({
+          key: licenseKey,
+          type: planType,
+          status: 'used',
+          assignedTo: request.user,
+          activatedAt: new Date(),
+          plan: request.plan,
+          paymentRequest: request._id,
+          expiresAt: subscription.endDate,
+        });
+      } catch (grantErr) {
+        // Undo the claim so the admin can retry
+        await PaymentRequest.updateOne(
+          { _id: request._id },
+          { $set: { status: 'pending', reviewedBy: null, reviewedAt: null } }
+        );
+        throw grantErr;
+      }
+      const expiresAt = subscription.endDate;
 
-      // Update PaymentRequest
-      request.status = 'approved';
-      request.reviewedBy = req.user._id;
-      request.reviewedAt = new Date();
       request.licenseId = license._id;
       request.licenseKey = license.key;
-      request.rejectReason = null;
       await request.save();
 
-      // Update User license fields
-      await User.findByIdAndUpdate(request.user, {
-        licenseKey: license.key,
-        licenseStatus: 'active',
-        subscriptionStatus: 'ACTIVE',
-      });
+      await User.findByIdAndUpdate(request.user, { licenseKey: license.key });
 
       // Audit Log
       await AuditLog.create({

@@ -1,6 +1,7 @@
 const express = require('express');
 const { body, query } = require('express-validator');
 const { protect } = require('../middleware/auth');
+const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
 const exchangeRateService = require('../services/exchangeRateService');
 
@@ -44,6 +45,10 @@ router.put('/settings', [
     res.status(400).json({ message: err.message || 'Failed to update currency settings.' });
   }
 });
+
+// Everything below (rates, price review, impact reports) is a Pro feature.
+// The settings endpoints above stay open: Settings uses them on every plan.
+router.use(requireEntitlement(['CURRENCY_PROTECTION', 'CHECKOUT']));
 
 // GET /api/currency/rate/current
 router.get('/rate/current', [

@@ -141,8 +141,9 @@ export default function BarcodeScanner({ onDetected, onClose }) {
 
       {cameras.length > 1 && (
         <div className="form-group" style={{ marginBottom: 10 }}>
-          <label className="form-label">Camera</label>
+          <label className="form-label" htmlFor="barcode-scanner-camera">Camera</label>
           <select
+            id="barcode-scanner-camera"
             className="form-input"
             value={selectedCameraId}
             onChange={(e) => setSelectedCameraId(e.target.value)}

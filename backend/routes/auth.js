@@ -14,6 +14,10 @@ const sendEmail = require("../utils/sendEmail");
 
 const router = express.Router();
 
+// Public demo key: grants a one-time Pro trial per account (not a full license)
+const DEMO_LICENSE_KEY = "DUKA-DEMO-2024-FREE";
+const DEMO_TRIAL_DAYS = 14;
+
 const generateToken = (id) =>
   jwt.sign({ id }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || "30d",
@@ -74,13 +78,18 @@ router.post(
             .status(400)
             .json({ message: "This license key has been suspended." });
         }
-        if (license.status === "used" && !license.assignedTo) {
+        // A new account can only claim a key nobody has claimed yet.
+        if (license.status === "used" || license.assignedTo) {
           return res
             .status(400)
             .json({ message: "This license key is already in use." });
         }
         finalLicenseKey = licenseKey.toUpperCase();
-        finalLicenseStatus = "active";
+        // The public demo key only grants a time-limited trial subscription,
+        // never the permanent legacy "active license" flag.
+        if (finalLicenseKey !== DEMO_LICENSE_KEY) {
+          finalLicenseStatus = "active";
+        }
       }
 
       // Create user
@@ -104,7 +113,7 @@ router.post(
 
       if (license) {
         // Mark license as used ONLY if it's not the demo license
-        if (finalLicenseKey !== "DUKA-DEMO-2024-FREE") {
+        if (finalLicenseKey !== DEMO_LICENSE_KEY) {
           license.status = "used";
           license.assignedTo = user._id;
           license.deviceId = deviceId || null;
@@ -118,15 +127,18 @@ router.post(
           await license.save();
         }
 
-        // Create Pro subscription mapped from legacy license
+        // Create Pro subscription mapped from the license (demo key = short trial)
         const targetPlan = proPlan || freePlan;
+        const isDemo = finalLicenseKey === DEMO_LICENSE_KEY;
         const sub = await Subscription.create({
           userId: user._id,
           planId: targetPlan._id,
-          status: 'ACTIVE',
+          status: isDemo ? 'TRIAL' : 'ACTIVE',
           startDate: new Date(),
-          endDate: license.expiresAt || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-          source: 'LEGACY_LICENSE',
+          endDate: isDemo
+            ? new Date(Date.now() + DEMO_TRIAL_DAYS * 24 * 60 * 60 * 1000)
+            : license.expiresAt || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+          source: isDemo ? 'TRIAL' : 'LEGACY_LICENSE',
           provider: 'legacy_license',
         });
         user.currentSubscription = sub._id;
@@ -222,21 +234,37 @@ router.post(
   ],
   async (req, res) => {
     try {
+      // Same response whether or not the account exists, so this endpoint
+      // can't be used to discover which emails are registered.
+      const genericOk = {
+        message: "If an account exists for that email, a reset link has been sent.",
+      };
+
       const user = await User.findOne({ email: req.body.email });
       if (!user) {
-        return res
-          .status(404)
-          .json({ message: "There is no user with that email" });
+        return res.status(200).json(genericOk);
+      }
+
+      // Build the reset link from trusted config only. Never trust the
+      // request's Origin/Host headers: an attacker could point the emailed
+      // link (with a valid token) at their own site.
+      const requestOrigin = req.get("origin") || "";
+      const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(requestOrigin);
+      const appUrl =
+        process.env.APP_URL ||
+        (process.env.NODE_ENV !== "production" && isLocalOrigin
+          ? requestOrigin
+          : null);
+      if (!appUrl) {
+        console.error("APP_URL is not set; cannot build a password reset link.");
+        return res.status(500).json({ message: "Password reset is not configured." });
       }
 
       // Get reset token
       const resetToken = user.getResetPasswordToken();
       await user.save({ validateBeforeSave: false });
 
-      // Create reset url (handle local vs prod domains gracefully)
-      const origin =
-        req.get("origin") || `${req.protocol}://${req.get("host")}`;
-      const resetUrl = `${origin}/#/reset-password/${resetToken}`;
+      const resetUrl = `${appUrl.replace(/\/$/, "")}/#/reset-password/${resetToken}`;
 
       const message = `You are receiving this email because you (or someone else) has requested the reset of a password. Please make a PUT request or visit the following link:\n\n${resetUrl}`;
 
@@ -253,7 +281,7 @@ router.post(
         `,
         });
 
-        res.status(200).json({ message: "Email sent successfully" });
+        res.status(200).json(genericOk);
       } catch (err) {
         console.error(err);
         user.resetPasswordToken = undefined;
@@ -442,14 +470,33 @@ router.put(
         proPlan = await SubscriptionPlan.findOne({ slug: 'monthly' });
       }
 
+      // Key already redeemed by this same account (e.g. issued on payment
+      // approval, which grants the plan directly): nothing more to do.
+      if (license.status === "used" && license.assignedTo && license.assignedTo.toString() === req.user._id.toString()) {
+        const entitlementsData = await getUserEntitlements(req.user._id);
+        const userObj = req.user.toJSON();
+        userObj.subscription = entitlementsData;
+        userObj.entitlements = entitlementsData.entitlements;
+        userObj.subscriptionStatus = entitlementsData.status;
+        return res.json({ message: "This license is already active on your account.", user: userObj });
+      }
+
+      const isDemo = key === DEMO_LICENSE_KEY;
+      // The demo key is a one-time trial per account
+      if (isDemo && (await Subscription.exists({ userId: req.user._id, source: 'TRIAL' }))) {
+        return res
+          .status(400)
+          .json({ message: "You have already used your free trial. Please choose a plan to continue." });
+      }
+
       // Update user status
       const user = await User.findById(req.user._id);
       user.licenseKey = key;
-      user.licenseStatus = "active";
+      if (!isDemo) user.licenseStatus = "active";
       user.subscriptionStatus = "ACTIVE";
 
       // Mark license as used if it's not the demo license
-      if (key !== "DUKA-DEMO-2024-FREE") {
+      if (key !== DEMO_LICENSE_KEY) {
         license.status = "used";
         license.assignedTo = user._id;
         license.activatedAt = new Date();
@@ -463,14 +510,16 @@ router.put(
       }
 
       // Create / link active subscription for the user
-      const expiryDate = license.expiresAt || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+      const expiryDate = isDemo
+        ? new Date(Date.now() + DEMO_TRIAL_DAYS * 24 * 60 * 60 * 1000)
+        : license.expiresAt || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
       const sub = await Subscription.create({
         userId: user._id,
         planId: proPlan ? proPlan._id : null,
-        status: 'ACTIVE',
+        status: isDemo ? 'TRIAL' : 'ACTIVE',
         startDate: new Date(),
         endDate: expiryDate,
-        source: 'LEGACY_LICENSE',
+        source: isDemo ? 'TRIAL' : 'LEGACY_LICENSE',
         provider: 'legacy_license',
       });
 

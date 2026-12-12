@@ -56,7 +56,7 @@ const Onboarding = ({ onComplete, user }) => {
 
   const handleComplete = () => {
     // Mark onboarding as completed
-    localStorage.setItem('duka_onboarding_completed', 'true');
+    localStorage.setItem(`duka_onboarding_completed_${user?._id || user?.id || 'anon'}`, 'true');
     if (onComplete) {
       onComplete();
     }
@@ -73,7 +73,8 @@ const Onboarding = ({ onComplete, user }) => {
         navigate('/sales');
         break;
       case 'explore':
-        navigate('/dashboard');
+        // Last step: finish onboarding (we're already on the dashboard)
+        handleSkip();
         break;
       default:
         handleNext();
@@ -83,7 +84,7 @@ const Onboarding = ({ onComplete, user }) => {
 
   // Check if onboarding should be shown
   useEffect(() => {
-    const hasCompletedOnboarding = localStorage.getItem('duka_onboarding_completed');
+    const hasCompletedOnboarding = localStorage.getItem(`duka_onboarding_completed_${user?._id || user?.id || 'anon'}`);
     const hasProducts = user?.productsCount > 0;
     const hasSales = user?.salesCount > 0;
     

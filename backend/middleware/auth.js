@@ -43,7 +43,8 @@ const protect = async (req, res, next) => {
 
 const adminOnly = async (req, res, next) => {
   try {
-    if (req.user.role !== 'admin' && req.user.email !== process.env.ADMIN_EMAIL) {
+    // Role is the only source of admin rights (no email-based bypass)
+    if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Access denied. Admin privileges required.' });
     }
     next();

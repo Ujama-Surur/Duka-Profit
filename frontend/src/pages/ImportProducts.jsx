@@ -260,6 +260,15 @@ export default function ImportProducts() {
             handleFileSelect(e.dataTransfer.files[0]);
           }}
           onClick={() => document.getElementById('import-file-input')?.click()}
+          role="button"
+          tabIndex={0}
+          aria-label="Choose CSV file to upload"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              document.getElementById('import-file-input')?.click();
+            }
+          }}
         >
           <input
             id="import-file-input"
@@ -295,8 +304,9 @@ export default function ImportProducts() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
             {FIELD_OPTIONS.map((field) => (
               <div key={field.key} className="form-group">
-                <label className="form-label">{field.label}</label>
+                <label className="form-label" htmlFor={`import-map-${field.key}`}>{field.label}</label>
                 <select
+                  id={`import-map-${field.key}`}
                   className="form-input"
                   value={mapping[field.key] || ''}
                   onChange={(e) => updateMapping(field.key, e.target.value)}

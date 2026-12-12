@@ -2,6 +2,7 @@ import { Html5Qrcode } from "html5-qrcode";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { io } from "socket.io-client";
+import { getSocketUrl } from "../utils/socketUrl";
 import { Smartphone, CameraOff, CheckCircle2, XCircle, Clock } from "lucide-react";
 
 const SCANNER_ID = "remote-scanner";
@@ -13,7 +14,7 @@ export default function RemoteScanner() {
   const [connecting, setConnecting] = useState(true);
   const [deviceId, setDeviceId] = useState("");
   const [deviceName, setDeviceName] = useState("");
-  const [userId, setUserId] = useState("");
+  const [pairingToken, setPairingToken] = useState("");
   const [socket, setSocket] = useState(null);
   const [lastBarcode, setLastBarcode] = useState("");
   const [scanCount, setScanCount] = useState(0);
@@ -33,8 +34,9 @@ export default function RemoteScanner() {
     if (data) {
       try {
         const parsed = JSON.parse(decodeURIComponent(data));
-        if (parsed.userId) {
-          setUserId(parsed.userId);
+        // The QR code carries a short-lived signed pairing token
+        if (parsed.token) {
+          setPairingToken(parsed.token);
         }
       } catch (e) {
         console.error("Error parsing scanner pairing data:", e);
@@ -45,16 +47,11 @@ export default function RemoteScanner() {
   useEffect(() => {
     if (!deviceId) return;
 
-    // Determine socket server URL
-    // In Electron/Browser, use the same server as the REST API
-    const getSocketUrl = () => {
-      if (import.meta.env.PROD) {
-        return import.meta.env.VITE_API_URL || window.location.origin;
-      }
-      // In dev, the frontend dev server proxies /api to the backend
-      // but socket.io needs the actual backend URL
-      return import.meta.env.VITE_SOCKET_URL || window.location.origin;
-    };
+    if (!pairingToken) {
+      setConnecting(false);
+      setConnectionError("Missing pairing code. Scan the QR code shown on the shop computer again.");
+      return;
+    }
 
     const serverUrl = getSocketUrl();
     setConnecting(true);
@@ -71,7 +68,7 @@ export default function RemoteScanner() {
         deviceId,
         deviceName,
         type: "scanner",
-        userId,
+        pairingToken,
       },
     });
 
@@ -122,7 +119,7 @@ export default function RemoteScanner() {
     return () => {
       newSocket.disconnect();
     };
-  }, [deviceId, userId]);
+  }, [deviceId, pairingToken]);
 
   const startScanner = async () => {
     if (!connected) {

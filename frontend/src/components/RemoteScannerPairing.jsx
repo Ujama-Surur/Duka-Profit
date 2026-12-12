@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
-import QRCode from 'qrcode.react';
+import { getSocketUrl } from '../utils/socketUrl';
 import toast from 'react-hot-toast';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
@@ -16,10 +16,10 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
 
   useEffect(() => {
     // Connect to WebSocket server
-    const serverUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
-    const newSocket = io(serverUrl, {
+    // The server identifies the shop from the login token, not a client-sent ID
+    const newSocket = io(getSocketUrl(), {
       auth: {
-        userId: user?._id || user?.id,
+        token: localStorage.getItem('duka_token'),
         type: 'desktop',
       },
     });
@@ -137,11 +137,9 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
             {qrCode ? (
               <img src={qrCode} alt="Pairing QR Code" style={{ width: 200, height: 200 }} />
             ) : (
-              <QRCode
-                value={`${window.location.origin}/scanner/connect?userId=${Date.now()}`}
-                size={200}
-                level="M"
-              />
+              <div style={{ width: 200, height: 200, display: 'grid', placeItems: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                Generating secure pairing code…
+              </div>
             )}
           </div>
           <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>

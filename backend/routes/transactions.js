@@ -1,15 +1,19 @@
 const express = require('express');
+const escapeRegex = require('../utils/escapeRegex');
 const { body, query, param } = require('express-validator');
 const Transaction = require('../models/Transaction');
 const Sale = require('../models/Sale');
 const Order = require('../models/Order');
 const { protect } = require('../middleware/auth');
+const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
 
 const router = express.Router();
 
 // Apply auth middleware to all financial endpoints
 router.use(protect);
+// Pro feature: blocked for the free plan on the server, not only in the UI
+router.use(requireEntitlement('FINANCE'));
 
 // One-time backward compatibility seeding helper
 async function seedHistoricalTransactions(userId) {
@@ -116,7 +120,7 @@ router.get('/', [
 
     // Category filter
     if (category) {
-      filter.category = new RegExp(category, 'i');
+      filter.category = new RegExp(escapeRegex(category), 'i');
     }
 
     // Amount bounds filter
@@ -128,7 +132,7 @@ router.get('/', [
 
     // Keyword search in memo
     if (search) {
-      filter.description = new RegExp(search, 'i');
+      filter.description = new RegExp(escapeRegex(search), 'i');
     }
 
     // Sorting rule configuration

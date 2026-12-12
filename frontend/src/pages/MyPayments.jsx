@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 
 import api, { formatCurrency, formatDate } from '../utils/api';
+import ReceiptImage from '../components/ReceiptImage';
 import { useAuth } from '../context/AuthContext';
 
 export default function MyPayments() {
@@ -60,22 +61,13 @@ export default function MyPayments() {
   const handleActivateLicense = async (key, requestId) => {
     setActivatingId(requestId);
     try {
-      // Get machineId from Electron if available, otherwise browser fingerprint or user ID
-      let machineId = 'BROWSER-' + user?._id?.slice(-8);
-      if (window.electronAPI?.getMachineId) {
-        machineId = await window.electronAPI.getMachineId();
-      }
+      // Authenticated activation links the plan to this account (the public
+      // /license/activate endpoint only marked the key as used).
+      const { data } = await api.put('/auth/activate-license', { licenseKey: key });
 
-      const { data } = await api.post('/license/activate', {
-        key,
-        machineId,
-      });
-
-      if (data?.success) {
-        toast.success('License activated successfully! 🎉');
-        if (refreshUser) await refreshUser();
-        loadRequests();
-      }
+      toast.success(data?.message || 'License activated successfully!');
+      if (refreshUser) await refreshUser();
+      loadRequests();
     } catch (err) {
       console.error('Activation error:', err);
       toast.error(err.response?.data?.message || 'Failed to activate license');
@@ -275,7 +267,7 @@ export default function MyPayments() {
                       <span style={{ color: 'var(--text-muted)', display: 'block' }}>Receipt</span>
                       <button
                         type="button"
-                        onClick={() => setSelectedReceipt(req.screenshotUrl)}
+                        onClick={() => setSelectedReceipt(req._id)}
                         style={{
                           background: 'none',
                           border: 'none',
@@ -429,8 +421,8 @@ export default function MyPayments() {
             onClick={(e) => e.stopPropagation()}
           >
             <h3 style={{ margin: '0 0 12px', fontSize: '16px' }}>Receipt Screenshot Preview</h3>
-            <img
-              src={selectedReceipt}
+            <ReceiptImage
+              requestId={selectedReceipt}
               alt="Receipt Screenshot"
               style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: '6px', objectFit: 'contain' }}
             />

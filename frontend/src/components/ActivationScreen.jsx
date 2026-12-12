@@ -89,8 +89,9 @@ export default function ActivationScreen({ onActivated }) {
 
         <form onSubmit={handleActivate} style={{ marginTop: 20, display: 'grid', gap: 12 }}>
           <div className="form-group">
-            <label className="form-label">License Key</label>
+            <label className="form-label" htmlFor="activation-license-key">License Key</label>
             <input
+              id="activation-license-key"
               className="form-input form-input-lg"
               type="text"
               value={licenseKey}

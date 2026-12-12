@@ -12,6 +12,13 @@ class FlutterwaveProvider extends PaymentProvider {
       !this.secretKey ||
       this.secretKey.startsWith('mock_') ||
       this.secretKey === 'your-flutterwave-secret-key';
+    // Simulated (fake) payments are only ever allowed on a non-production
+    // server that has no real Flutterwave secret key configured.
+    this.simulationAllowed =
+      process.env.NODE_ENV !== 'production' &&
+      (!this.secretKey ||
+        this.secretKey.startsWith('mock_') ||
+        this.secretKey === 'your-flutterwave-secret-key');
   }
 
   /**
@@ -21,7 +28,7 @@ class FlutterwaveProvider extends PaymentProvider {
     const { transactionReference, amount, currency, customer, plan, redirectUrl } = params;
 
     // In sandbox simulation mode (when no live FLW secret key is present)
-    if (this.isSandbox && (!this.secretKey || this.secretKey === 'your-flutterwave-secret-key')) {
+    if (this.simulationAllowed) {
       const sandboxCheckoutUrl = `${redirectUrl || 'http://localhost:5173/#/payment-verify'}?tx_ref=${encodeURIComponent(
         transactionReference
       )}&transaction_id=SIM-${Date.now()}&status=successful`;
@@ -86,7 +93,7 @@ class FlutterwaveProvider extends PaymentProvider {
     }
 
     // Handle simulated sandbox transactions
-    if (String(providerTransactionId).startsWith('SIM-') || this.isSandbox && !this.secretKey) {
+    if (this.simulationAllowed && String(providerTransactionId).startsWith('SIM-')) {
       return {
         isSuccessful: true,
         status: 'successful',
@@ -134,8 +141,8 @@ class FlutterwaveProvider extends PaymentProvider {
    */
   validateWebhookSignature(req) {
     if (!this.webhookSecret) {
-      // In sandbox mode without configured secret, reject or allow with warning
-      return true;
+      // No secret configured: only accept unsigned webhooks in local simulation.
+      return this.simulationAllowed;
     }
     const signature = req.headers['verif-hash'];
     return signature === this.webhookSecret;

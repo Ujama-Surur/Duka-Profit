@@ -2,7 +2,10 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Crown, Lock, CheckCircle2, ArrowLeft, Sparkles, Key } from 'lucide-react';
 
-export default function UpgradePremiumScreen() {
+export default function UpgradePremiumScreen({
+  title = 'Unlock Point of Sale & Stock In',
+  description = 'Fast POS checkout, receipt printing, and wireless barcode scanning are available on our Pro subscription.',
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
 
@@ -91,7 +94,7 @@ export default function UpgradePremiumScreen() {
             letterSpacing: '-0.5px',
           }}
         >
-          Unlock Point of Sale & Stock In
+          {title}
         </h1>
 
         <p
@@ -103,7 +106,7 @@ export default function UpgradePremiumScreen() {
             maxWidth: '460px',
           }}
         >
-          Fast POS checkout, receipt printing, and wireless barcode scanning are available on our Pro subscription.
+          {description}{' '}
           Starting at just <strong>5,000 RWF / month</strong>.
         </p>
 

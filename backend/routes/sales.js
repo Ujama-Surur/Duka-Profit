@@ -4,6 +4,7 @@ const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
+const { getShopTimeZone, dayKey } = require('../utils/shopTime');
 const { premiumOrAdmin } = require('../middleware/premiumAuth');
 
 const router = express.Router();
@@ -307,7 +308,7 @@ router.post('/checkout', premiumOrAdmin, [
 
 // POST /api/sales/batch-sync (sync multiple offline sales)
 router.post('/batch-sync', [
-  body('sales').isArray().withMessage('Sales must be an array'),
+  body('sales').isArray({ max: 500 }).withMessage('Sales must be an array of at most 500 items'),
   body('sales.*.productId').isMongoId().withMessage('Invalid product ID'),
   body('sales.*.quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
   validate,
@@ -353,46 +354,43 @@ router.post('/batch-sync', [
           continue;
         }
 
-        // Verify product belongs to user and check stock
-        const product = await Product.findOne({ _id: productId, userId: req.user._id, isActive: true });
+        const qty = parseInt(quantity, 10);
+
+        // Atomically check-and-decrement stock (same as POST /sales), so two
+        // devices syncing at once can never drive stock negative.
+        const product = await Product.findOneAndUpdate(
+          { _id: productId, userId: req.user._id, isActive: true, stock: { $gte: qty } },
+          { $inc: { stock: -qty } },
+          { new: true }
+        );
         if (!product) {
-          errors.push({ 
-            sale: saleData, 
-            error: 'Product not found' 
-          });
+          const existing = await Product.findOne({ _id: productId, userId: req.user._id, isActive: true });
+          errors.push(existing
+            ? { sale: saleData, error: 'Insufficient stock', availableStock: existing.stock, requestedQuantity: qty }
+            : { sale: saleData, error: 'Product not found' });
           continue;
         }
 
-        // Validate stock availability
-        if (product.stock < quantity) {
-          errors.push({ 
-            sale: saleData, 
-            error: 'Insufficient stock',
-            availableStock: product.stock,
-            requestedQuantity: quantity
+        // Create sale; if this fails, give the stock back.
+        let sale;
+        try {
+          sale = await Sale.create({
+            userId: req.user._id,
+            productId: product._id,
+            quantity: qty,
+            costPriceSnapshot: product.costPrice,
+            sellingPriceSnapshot: product.sellingPrice,
+            paymentMethod,
+            customerName: paymentMethod === 'credit' ? customerName : undefined,
+            customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
+            offlineSyncId: offlineSyncId || undefined,
+            profit: 0,
+            revenue: 0,
           });
-          continue;
+        } catch (createErr) {
+          await Product.findByIdAndUpdate(product._id, { $inc: { stock: qty } }).catch(() => {});
+          throw createErr;
         }
-
-        // Create sale
-        const sale = await Sale.create({
-          userId: req.user._id,
-          productId: product._id,
-          quantity: parseInt(quantity),
-          costPriceSnapshot: product.costPrice,
-          sellingPriceSnapshot: product.sellingPrice,
-          paymentMethod,
-          customerName: paymentMethod === 'credit' ? customerName : undefined,
-          customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
-          offlineSyncId: offlineSyncId || undefined,
-          profit: 0,
-          revenue: 0,
-        });
-
-        // Reduce product stock
-        await Product.findByIdAndUpdate(product._id, { 
-          $inc: { stock: -quantity } 
-        });
 
         const transactionDesc = paymentMethod === 'credit'
           ? `Offline Sync: Credit Sale of ${product.productName} (x${quantity}) to ${customerName}`
@@ -419,7 +417,7 @@ router.post('/batch-sync', [
         results.push({ 
           ...populated, 
           product: populated.productId,
-          remainingStock: product.stock - quantity
+          remainingStock: product.stock
         });
       } catch (err) {
         errors.push({ 
@@ -450,12 +448,16 @@ router.delete('/:id', [
     const sale = await Sale.findOne({ _id: req.params.id, userId: req.user._id });
     if (!sale) return res.status(404).json({ message: 'Sale not found.' });
 
-    // Only allow deleting sales from today
-    const today = new Date();
-    const saleDate = new Date(sale.createdAt);
-    if (saleDate.toDateString() !== today.toDateString()) {
+    // Only allow deleting sales from today (the shop's today, not the server's)
+    const tz = getShopTimeZone(req);
+    if (dayKey(tz, sale.createdAt) !== dayKey(tz, new Date())) {
       return res.status(400).json({ message: 'Can only void sales from today.' });
     }
+
+    // Atomically remove the sale first: only the request that actually
+    // deletes it restores stock (prevents double-restore on double-click/retry).
+    const deleted = await Sale.findOneAndDelete({ _id: sale._id, userId: req.user._id });
+    if (!deleted) return res.status(404).json({ message: 'Sale not found.' });
 
     // Restore product stock upon voiding
     if (sale.productId && sale.quantity) {
@@ -471,8 +473,6 @@ router.delete('/:id', [
         }
       }
     }
-
-    await sale.deleteOne();
 
     // Void the associated financial transaction record
     const Transaction = require('../models/Transaction');

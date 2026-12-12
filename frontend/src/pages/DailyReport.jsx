@@ -263,6 +263,7 @@ export default function DailyReport() {
           <input
             type="date"
             value={reportDate}
+            aria-label="Report date"
             onChange={(e) => setReportDate(e.target.value)}
             className={styles.dateInput}
           />
@@ -322,8 +323,9 @@ export default function DailyReport() {
               <h2 className={styles.sectionTitle}>
                 <Coins size={18} /> Opening Amount
               </h2>
-              <label className={styles.label}>Opening cash (FRW)</label>
+              <label className={styles.label} htmlFor="daily-opening-cash">Opening cash (FRW)</label>
               <input
+                id="daily-opening-cash"
                 type="number"
                 min="0"
                 step="1"
@@ -342,9 +344,10 @@ export default function DailyReport() {
               <div className={styles.notesGrid}>
                 {NOTE_FIELDS.map((f) => (
                   <div key={f.key} className={styles.noteField}>
-                    <label className={styles.label}>{f.label} notes</label>
+                    <label className={styles.label} htmlFor={`daily-notes-${f.key}`}>{f.label} notes</label>
                     <div className={styles.noteRow}>
                       <input
+                        id={`daily-notes-${f.key}`}
                         type="number"
                         min="0"
                         step="1"
@@ -360,8 +363,9 @@ export default function DailyReport() {
                   </div>
                 ))}
                 <div className={styles.noteField}>
-                  <label className={styles.label}>Total coins (FRW)</label>
+                  <label className={styles.label} htmlFor="daily-coins">Total coins (FRW)</label>
                   <input
+                    id="daily-coins"
                     type="number"
                     min="0"
                     step="1"
@@ -400,12 +404,13 @@ export default function DailyReport() {
                       value={amount}
                       onChange={(e) => handleMomoChange(i, e.target.value)}
                       placeholder="Amount FRW"
+                      aria-label={`MoMo amount ${i + 1}`}
                     />
                     <button
                       type="button"
                       className={styles.iconBtn}
                       onClick={() => removeMomoRow(i)}
-                      aria-label="Remove MoMo entry"
+                      aria-label={`Remove MoMo entry ${i + 1}`}
                     >
                       <Trash2 size={16} />
                     </button>
@@ -436,6 +441,7 @@ export default function DailyReport() {
                       value={ex.reason}
                       onChange={(e) => handleExpenseChange(i, 'reason', e.target.value)}
                       placeholder="Reason"
+                      aria-label={`Expense ${i + 1} reason`}
                     />
                     <input
                       type="number"
@@ -445,12 +451,13 @@ export default function DailyReport() {
                       value={ex.amount}
                       onChange={(e) => handleExpenseChange(i, 'amount', e.target.value)}
                       placeholder="Amount"
+                      aria-label={`Expense ${i + 1} amount`}
                     />
                     <button
                       type="button"
                       className={styles.iconBtn}
                       onClick={() => removeExpenseRow(i)}
-                      aria-label="Remove expense"
+                      aria-label={`Remove expense ${i + 1}`}
                     >
                       <Trash2 size={16} />
                     </button>
@@ -464,8 +471,9 @@ export default function DailyReport() {
 
             {/* Notes */}
             <section className={styles.section}>
-              <h2 className={styles.sectionTitle}>Notes (optional)</h2>
+              <h2 id="daily-notes-heading" className={styles.sectionTitle}>Notes (optional)</h2>
               <textarea
+                aria-labelledby="daily-notes-heading"
                 className={styles.textarea}
                 rows={3}
                 value={notes}

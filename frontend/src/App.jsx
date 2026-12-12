@@ -77,6 +77,17 @@ function PremiumRoute({ children }) {
   return children;
 }
 
+// Pro-only page guarded by one entitlement (the API enforces the same rule)
+function FeatureRoute({ feature, title, description, children }) {
+  const { user, loading, isSubscriptionActive, hasEntitlement } = useAuth();
+  if (loading) return <LoadingScreen />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role !== "admin" && !isSubscriptionActive && !hasEntitlement(feature)) {
+    return <UpgradePremiumScreen title={title} description={description} />;
+  }
+  return children;
+}
+
 function CurrencyProtectionRoute({ children }) {
   const { user, loading, isSubscriptionActive, hasEntitlement } = useAuth();
   if (loading) return <LoadingScreen />;
@@ -217,8 +228,16 @@ export default function App() {
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/products" element={<Products />} />
                 <Route path="/stock" element={<Stock />} />
-                <Route path="/finance" element={<Finance />} />
-                <Route path="/inventory-orders" element={<InventoryOrders />} />
+                <Route path="/finance" element={
+                  <FeatureRoute feature="FINANCE" title="Unlock the Financial Ledger" description="Track expenses, credit sales and cash flow in one ledger with our Pro subscription.">
+                    <Finance />
+                  </FeatureRoute>
+                } />
+                <Route path="/inventory-orders" element={
+                  <FeatureRoute feature="STOCK_IN" title="Unlock Inventory Orders" description="Create purchase orders and receive stock straight into inventory with our Pro subscription.">
+                    <InventoryOrders />
+                  </FeatureRoute>
+                } />
                 <Route path="/categories-units" element={<CategoriesUnits />} />
                 <Route path="/import-products" element={<ImportProducts />} />
                 <Route path="/sales" element={<Sales />} />
@@ -232,7 +251,11 @@ export default function App() {
                     <Checkout />
                   </PremiumRoute>
                 } />
-                <Route path="/reports" element={<Reports />} />
+                <Route path="/reports" element={
+                  <FeatureRoute feature="PROFIT_REPORTS" title="Unlock Profit Reports" description="See revenue, cost and profit by day, week, month and year, with CSV and PDF export, on our Pro subscription.">
+                    <Reports />
+                  </FeatureRoute>
+                } />
                 <Route path="/daily-report" element={<DailyReport />} />
                 <Route path="/pricing/review" element={
                   <CurrencyProtectionRoute>
@@ -271,17 +294,17 @@ export default function App() {
             duration: 3500,
             style: {
               background: "#fff",
-              color: "#111827",
+              color: "var(--text)",
               fontFamily: "var(--font-display)",
               fontWeight: 600,
               fontSize: "14px",
               borderRadius: "12px",
-              boxShadow: "0 4px 20px rgba(0,0,0,0.12)",
-              border: "1px solid #E5E7EB",
+              boxShadow: "var(--shadow-lg)",
+              border: "1px solid var(--border)",
               padding: "12px 16px",
             },
             success: {
-              iconTheme: { primary: "#16A34A", secondary: "#fff" },
+              iconTheme: { primary: "#059669", secondary: "#fff" },
             },
             error: {
               iconTheme: { primary: "#EF4444", secondary: "#fff" },

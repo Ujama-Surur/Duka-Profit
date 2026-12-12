@@ -1,3 +1,4 @@
+import { escapeHtml } from '../utils/escapeHtml';
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -7,15 +8,6 @@ import { useAuth } from '../context/AuthContext';
 import styles from './Sales.module.css';
 import { ShoppingCart, Zap, Hash, Banknote, Coins, BarChart3, WifiOff, CheckCircle2, Printer, Utensils, Smartphone, Shirt, Home, Package, Search, SlidersHorizontal, X, Trash2 } from 'lucide-react';
 
-const escapeHtml = (str) => {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-};
 
 export default function Sales() {
   const { t } = useTranslation();
@@ -31,6 +23,18 @@ export default function Sales() {
   const [showSuccess, setShowSuccess] = useState(null);
   const [voidConfirmSale, setVoidConfirmSale] = useState(null);
   const [voiding, setVoiding] = useState(false);
+
+  // Close open modal (void confirm / success) on Escape
+  useEffect(() => {
+    if (!voidConfirmSale && !showSuccess) return;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      if (voidConfirmSale) { if (!voiding) setVoidConfirmSale(null); }
+      else setShowSuccess(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [voidConfirmSale, showSuccess, voiding]);
 
   // History Filter States
   const [historySearch, setHistorySearch] = useState('');
@@ -460,7 +464,7 @@ export default function Sales() {
               <div className="form-group">
                 <label className="form-label" htmlFor="sale-quantity-input" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Hash size={16} /> {t('quantity')}</label>
                 <div className={styles.quantityRow}>
-                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: Math.max(1, p.quantity - 1)}))}>−</button>
+                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: Math.max(1, p.quantity - 1)}))} aria-label="Decrease quantity">−</button>
                   <input
                     id="sale-quantity-input"
                     className={`form-input form-input-lg ${styles.qtyInput} ${errors.quantity ? 'error' : ''}`}
@@ -470,7 +474,7 @@ export default function Sales() {
                     value={form.quantity}
                     onChange={e => setForm(prev => ({...prev, quantity: Math.max(1, parseInt(e.target.value) || 1)}))}
                   />
-                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: p.quantity + 1}))}>＋</button>
+                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: p.quantity + 1}))} aria-label="Increase quantity">＋</button>
                 </div>
                 {/* Quick quantity buttons */}
                 <div className={styles.quickQty}>
@@ -492,10 +496,11 @@ export default function Sales() {
 
               {/* Payment Method Selector */}
               <div className="form-group">
-                <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label className="form-label" htmlFor="sale-payment-method" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Banknote size={16} /> Payment Method
                 </label>
                 <select
+                  id="sale-payment-method"
                   className="form-input form-input-lg"
                   value={form.paymentMethod}
                   onChange={e => setForm(prev => ({...prev, paymentMethod: e.target.value}))}
@@ -524,8 +529,9 @@ export default function Sales() {
                     <SlidersHorizontal size={14} /> Debtor Information
                   </p>
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: 12 }}>Customer Name *</label>
+                    <label className="form-label" htmlFor="sale-customer-name" style={{ fontSize: 12 }}>Customer Name *</label>
                     <input
+                      id="sale-customer-name"
                       type="text"
                       placeholder="Enter customer name..."
                       className={`form-input ${errors.customerName ? 'error' : ''}`}
@@ -535,8 +541,9 @@ export default function Sales() {
                     {errors.customerName && <span className="form-error" style={{ marginTop: 4, display: 'block' }}>{errors.customerName}</span>}
                   </div>
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: 12 }}>Customer Phone</label>
+                    <label className="form-label" htmlFor="sale-customer-phone" style={{ fontSize: 12 }}>Customer Phone</label>
                     <input
+                      id="sale-customer-phone"
                       type="text"
                       placeholder="Enter customer phone (optional)..."
                       className="form-input"
@@ -597,6 +604,7 @@ export default function Sales() {
                   <input
                     className={styles.searchInput}
                     placeholder="Search sold item..."
+                    aria-label="Search sales history"
                     value={historySearch}
                     onChange={e => setHistorySearch(e.target.value)}
                   />
@@ -606,6 +614,7 @@ export default function Sales() {
                 <select
                   className={styles.filterSelect}
                   value={historyCategory}
+                  aria-label="Filter by category"
                   onChange={e => setHistoryCategory(e.target.value)}
                 >
                   <option value="">All Categories</option>
@@ -620,6 +629,7 @@ export default function Sales() {
                 <select
                   className={styles.filterSelect}
                   value={historyDateRange}
+                  aria-label="Date range"
                   onChange={e => setHistoryDateRange(e.target.value)}
                 >
                   <option value="today">Today</option>
@@ -632,6 +642,7 @@ export default function Sales() {
                 <select
                   className={styles.filterSelect}
                   value={historySortBy}
+                  aria-label="Sort sales"
                   onChange={e => setHistorySortBy(e.target.value)}
                 >
                   <option value="date_desc">Newest Sold</option>
@@ -649,6 +660,8 @@ export default function Sales() {
                     className={`btn btn-secondary ${showSalesFilters ? 'btn-active' : ''}`}
                     style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                     onClick={() => setShowSalesFilters(!showSalesFilters)}
+                    aria-label="Toggle custom date filters"
+                    aria-expanded={showSalesFilters}
                   >
                     <SlidersHorizontal size={14} />
                   </button>
@@ -671,8 +684,9 @@ export default function Sales() {
               {historyDateRange === 'custom' && showSalesFilters && (
                 <div className={styles.customDatesRow}>
                   <div className={styles.filterGroup}>
-                    <label className={styles.filterLabel}>Date From</label>
+                    <label className={styles.filterLabel} htmlFor="sales-date-from">Date From</label>
                     <input
+                      id="sales-date-from"
                       type="date"
                       className={styles.filterInput}
                       value={historyDateFrom}
@@ -680,8 +694,9 @@ export default function Sales() {
                     />
                   </div>
                   <div className={styles.filterGroup}>
-                    <label className={styles.filterLabel}>Date To</label>
+                    <label className={styles.filterLabel} htmlFor="sales-date-to">Date To</label>
                     <input
+                      id="sales-date-to"
                       type="date"
                       className={styles.filterInput}
                       value={historyDateTo}
@@ -766,7 +781,7 @@ export default function Sales() {
                           style={{ color: '#EF4444', padding: '4px 6px' }}
                           onClick={() => setVoidConfirmSale(sale)}
                           title="Void Sale"
-                          aria-label="Void Sale"
+                          aria-label={`Void sale of ${sale.productName || sale.product?.productName || 'product'}`}
                         >
                           <Trash2 size={15} />
                         </button>
@@ -836,9 +851,9 @@ export default function Sales() {
       {/* Success Animation */}
       {showSuccess && (
         <div className={styles.successOverlay} onClick={() => setShowSuccess(null)}>
-          <div className={styles.successCard} onClick={e => e.stopPropagation()}>
+          <div className={styles.successCard} role="dialog" aria-modal="true" aria-labelledby="sale-success-title" onClick={e => e.stopPropagation()}>
             <div className={styles.successIcon} style={{ color: 'var(--green-primary)', display: 'flex', justifyContent: 'center' }}><CheckCircle2 size={48} /></div>
-            <p className={styles.successTitle}>{t('saleRecorded')}</p>
+            <p id="sale-success-title" className={styles.successTitle}>{t('saleRecorded')}</p>
             <p className={styles.successProduct}>{showSuccess.product}</p>
             <div className={styles.successProfit}>
               <span>Profit earned:</span>

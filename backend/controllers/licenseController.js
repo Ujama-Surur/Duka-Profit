@@ -1,5 +1,20 @@
 const License = require('../models/License');
 
+// The public trial key must never be bound to one machine: that would mark it
+// "used" and break sign-up with the demo key for everyone else.
+const DEMO_LICENSE_KEY = 'DUKA-DEMO-2024-FREE';
+
+const activationPayload = (license, deviceId) => ({
+  key: license.key,
+  status: license.status,
+  deviceId,
+  activatedAt: license.activatedAt,
+});
+
+// POST /api/license/activate  { key, machineId }
+// Public on purpose: the desktop app calls it before anyone has signed in.
+// It only binds a key to a machine; features still come from the account's
+// subscription after sign-in.
 const activateLicense = async (req, res) => {
   try {
     const { key, machineId } = req.body;
@@ -12,7 +27,7 @@ const activateLicense = async (req, res) => {
     }
 
     const normalizedKey = String(key).trim().toUpperCase();
-    const normalizedMachineId = String(machineId).trim();
+    const normalizedMachineId = String(machineId).trim().slice(0, 200);
 
     const license = await License.findOne({ key: normalizedKey });
 
@@ -28,40 +43,69 @@ const activateLicense = async (req, res) => {
       return res.status(400).json({ success: false, message: 'License has been suspended.' });
     }
 
-    if (license.status !== 'used') {
-      license.status = 'used';
-      license.deviceId = normalizedMachineId;
-      license.activatedAt = new Date();
-      await license.save();
-
+    // Demo key: let the device in without claiming the shared key
+    if (normalizedKey === DEMO_LICENSE_KEY) {
       return res.status(200).json({
         success: true,
-        message: 'License activated successfully.',
-        data: {
-          key: license.key,
-          status: license.status,
-          deviceId: license.deviceId,
-          activatedAt: license.activatedAt,
-        },
+        message: 'Trial key accepted. Create an account to start your 14-day trial.',
+        data: { key: license.key, status: 'trial', deviceId: normalizedMachineId, activatedAt: new Date() },
       });
     }
 
-    if (license.deviceId === normalizedMachineId) {
-      return res.status(200).json({
-        success: true,
-        message: 'License already activated on this machine.',
-        data: {
-          key: license.key,
-          status: license.status,
-          deviceId: license.deviceId,
-          activatedAt: license.activatedAt,
-        },
+    if (license.deviceId) {
+      if (license.deviceId === normalizedMachineId) {
+        return res.status(200).json({
+          success: true,
+          message: 'License already activated on this machine.',
+          data: activationPayload(license, license.deviceId),
+        });
+      }
+      return res.status(409).json({
+        success: false,
+        message: 'License is already used on a different machine.',
       });
     }
 
-    return res.status(409).json({
-      success: false,
-      message: 'License is already used on a different machine.',
+    // Bind atomically to the first machine. This also covers keys that were
+    // issued to a customer (status "used", assigned to an account) but not yet
+    // activated on any device, e.g. keys from an approved MoMo payment.
+    const now = new Date();
+    const bound = await License.findOneAndUpdate(
+      {
+        _id: license._id,
+        status: { $in: ['active', 'used'] },
+        $or: [{ deviceId: null }, { deviceId: { $exists: false } }, { deviceId: '' }],
+      },
+      {
+        $set: {
+          status: 'used',
+          deviceId: normalizedMachineId,
+          activatedAt: license.activatedAt || now,
+        },
+      },
+      { new: true }
+    );
+
+    if (!bound) {
+      // Lost a race with another machine, or the status changed meanwhile
+      const fresh = await License.findById(license._id).select('deviceId status');
+      if (fresh?.deviceId === normalizedMachineId) {
+        return res.status(200).json({
+          success: true,
+          message: 'License already activated on this machine.',
+          data: activationPayload(license, fresh.deviceId),
+        });
+      }
+      return res.status(409).json({
+        success: false,
+        message: 'License is already used on a different machine.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'License activated successfully.',
+      data: activationPayload(bound, bound.deviceId),
     });
   } catch (error) {
     console.error('License activation error:', error);
@@ -72,4 +116,4 @@ const activateLicense = async (req, res) => {
   }
 };
 
-module.exports = { activateLicense };
+module.exports = { activateLicense, DEMO_LICENSE_KEY };

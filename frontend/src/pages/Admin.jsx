@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate } from '../utils/api';
+import ReceiptImage from '../components/ReceiptImage';
 import styles from './Admin.module.css';
 import { Lock, BarChart3, Key, Users, TrendingUp, Coins, CreditCard, Crown, Sparkles, Clock, Eye, Check, Copy } from 'lucide-react';
 
@@ -785,7 +786,7 @@ export default function Admin() {
                               <button
                                 type="button"
                                 className="btn btn-sm btn-ghost"
-                                onClick={() => setPreviewScreenshot(p.screenshotUrl)}
+                                onClick={() => setPreviewScreenshot(p._id)}
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 8px' }}
                               >
                                 <Eye size={13} /> View
@@ -930,7 +931,7 @@ export default function Admin() {
         <div className="modal-overlay" onClick={() => setPreviewScreenshot(null)} role="dialog" aria-modal="true">
           <div className="card" style={{ maxWidth: 600, width: '90%', margin: '40px auto', padding: '16px', textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
             <h3 style={{ margin: '0 0 12px', fontSize: '16px' }}>Receipt Screenshot</h3>
-            <img src={previewScreenshot} alt="Receipt" style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: '6px', objectFit: 'contain' }} />
+            <ReceiptImage requestId={previewScreenshot} alt="Receipt" style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: '6px', objectFit: 'contain' }} />
             <div style={{ marginTop: '14px' }}>
               <button className="btn btn-ghost" onClick={() => setPreviewScreenshot(null)}>Close</button>
             </div>

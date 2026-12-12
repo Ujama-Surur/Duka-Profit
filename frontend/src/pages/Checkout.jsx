@@ -1,3 +1,4 @@
+import { escapeHtml } from '../utils/escapeHtml';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
@@ -53,6 +54,14 @@ export default function Checkout() {
   useEffect(() => {
     handleBarcodeDetectedRef.current = handleBarcodeDetected;
   }, [products]);
+
+  // Close receipt modal on Escape
+  useEffect(() => {
+    if (!showReceipt) return;
+    const onKey = (e) => { if (e.key === 'Escape') setShowReceipt(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showReceipt]);
 
   // Autofocus the input field on mount
   useEffect(() => {
@@ -113,14 +122,49 @@ export default function Checkout() {
     }
   };
 
+  // GET /sales returns one row per line item (a multi-item sale repeats its
+  // _id). Regroup rows into receipts with `items` and `totalAmount`, the shape
+  // the history list and receipt printing expect.
+  const groupSalesForHistory = (rows) => {
+    if (!Array.isArray(rows)) return [];
+    const byId = new Map();
+    for (const row of rows) {
+      if (row.items && row.totalAmount !== undefined) { byId.set(row._id, row); continue; }
+      let sale = byId.get(row._id);
+      if (!sale) {
+        sale = {
+          _id: row._id,
+          createdAt: row.createdAt,
+          paymentMethod: row.paymentMethod,
+          customerName: row.customerName,
+          customerPhone: row.customerPhone,
+          items: [],
+          totalAmount: 0,
+        };
+        byId.set(row._id, sale);
+      }
+      const unitPrice = row.sellingPriceSnapshot ?? row.sellingPrice ?? 0;
+      const subtotal = row.revenue ?? unitPrice * (row.quantity || 0);
+      sale.items.push({
+        productName: row.productName || row.product?.productName || 'Item',
+        quantity: row.quantity,
+        unitPrice,
+        subtotal,
+      });
+      sale.totalAmount += subtotal;
+    }
+    return [...byId.values()];
+  };
+
   const loadSalesHistory = async () => {
     try {
       const { data } = await api.get('/sales?limit=50');
-      setSalesHistory(data);
-      await offlineData.set('sales_history', data);
+      const grouped = groupSalesForHistory(data);
+      setSalesHistory(grouped);
+      await offlineData.set('sales_history', grouped);
     } catch {
       const cached = await offlineData.get('sales_history');
-      if (cached) setSalesHistory(cached);
+      if (cached) setSalesHistory(groupSalesForHistory(cached));
     }
   };
 
@@ -385,8 +429,8 @@ export default function Checkout() {
           </style>
         </head>
         <body>
-          <h1>${user?.storeName || 'Duka Profit'}</h1>
-          ${user?.receiptHeader ? `<div class="receipt-header">${user.receiptHeader}</div>` : ''}
+          <h1>${escapeHtml(user?.storeName || 'Duka Profit')}</h1>
+          ${user?.receiptHeader ? `<div class="receipt-header">${escapeHtml(user.receiptHeader)}</div>` : ''}
           <div class="receipt-id">Receipt #${sale._id}</div>
           <div class="date">${formatDate(new Date(sale.createdAt))} ${formatTime(sale.createdAt)}</div>
           <table>
@@ -396,7 +440,7 @@ export default function Checkout() {
             <tbody>
               ${sale.items.map(item => `
                 <tr>
-                  <td>${item.productName}</td>
+                  <td>${escapeHtml(item.productName)}</td>
                   <td>${item.quantity}</td>
                   <td>${formatCurrency(item.unitPrice)}</td>
                   <td>${formatCurrency(item.subtotal)}</td>
@@ -405,14 +449,14 @@ export default function Checkout() {
             </tbody>
           </table>
           <div class="total">Total: ${formatCurrency(sale.totalAmount)}</div>
-          <div class="payment">Payment: ${sale.paymentMethod || 'CASH'}</div>
+          <div class="payment">Payment: ${escapeHtml(sale.paymentMethod || 'CASH')}</div>
           ${sale.paymentMethod === 'credit' && sale.customerName ? `
             <div style="text-align: right; color: #444; font-size: 13px; margin-top: 5px;">
-              <strong>Customer:</strong> ${sale.customerName}
-              ${sale.customerPhone ? `<br/><strong>Phone:</strong> ${sale.customerPhone}` : ''}
+              <strong>Customer:</strong> ${escapeHtml(sale.customerName)}
+              ${sale.customerPhone ? `<br/><strong>Phone:</strong> ${escapeHtml(sale.customerPhone)}` : ''}
             </div>
           ` : ''}
-          <div class="thank-you">${user?.receiptFooter || 'Thank you for your purchase!'}</div>
+          <div class="thank-you">${escapeHtml(user?.receiptFooter || 'Thank you for your purchase!')}</div>
         </body>
       </html>
     `);
@@ -565,6 +609,7 @@ export default function Checkout() {
                         ref={barcodeInputRef}
                         className="form-input"
                         placeholder="Scan or type barcode, then press Enter..."
+                        aria-label="Barcode"
                         value={manualBarcode}
                         onChange={(e) => setManualBarcode(e.target.value)}
                         disabled={lookupLoading}
@@ -619,6 +664,7 @@ export default function Checkout() {
                       type="text"
                       className="form-input"
                       placeholder="Search items..."
+                      aria-label="Search products"
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
                       style={{ paddingLeft: '34px', padding: '8px 12px 8px 34px', fontSize: '13px' }}
@@ -632,6 +678,7 @@ export default function Checkout() {
                     <button
                       key={cat}
                       onClick={() => setSelectedCategory(cat)}
+                      aria-pressed={selectedCategory === cat}
                       style={{
                         padding: '6px 14px',
                         borderRadius: '999px',
@@ -678,6 +725,16 @@ export default function Checkout() {
                           key={product._id}
                           className="card-interactive"
                           onClick={() => !isOutOfStock && addToCart(product)}
+                          role="button"
+                          tabIndex={0}
+                          aria-disabled={isOutOfStock || undefined}
+                          aria-label={`Add ${product.productName} to cart${isOutOfStock ? ' (out of stock)' : ''}`}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              if (!isOutOfStock) addToCart(product);
+                            }
+                          }}
                           style={{
                             padding: '14px',
                             background: inCart ? '#F0FDF4' : 'white',
@@ -830,6 +887,7 @@ export default function Checkout() {
                           <button 
                             className="btn btn-ghost btn-sm"
                             onClick={() => updateQuantity(item._id, item.quantity - 1)}
+                            aria-label={`Decrease quantity of ${item.productName}`}
                             style={{ padding: '4px 8px', height: '28px', minWidth: '28px', borderRadius: '6px' }}
                           >
                             <Minus size={13} />
@@ -840,6 +898,7 @@ export default function Checkout() {
                           <button 
                             className="btn btn-ghost btn-sm"
                             onClick={() => updateQuantity(item._id, item.quantity + 1)}
+                            aria-label={`Increase quantity of ${item.productName}`}
                             disabled={item.quantity >= item.stock}
                             style={{ padding: '4px 8px', height: '28px', minWidth: '28px', borderRadius: '6px' }}
                           >
@@ -848,6 +907,7 @@ export default function Checkout() {
                           <button 
                             className="btn btn-ghost btn-sm"
                             onClick={() => removeFromCart(item._id)}
+                            aria-label={`Remove ${item.productName} from cart`}
                             style={{ color: '#EF4444', padding: '4px 6px', height: '28px' }}
                           >
                             <Trash2 size={14} />
@@ -895,10 +955,10 @@ export default function Checkout() {
 
                     {/* Payment Method Selector */}
                     <div style={{ marginTop: '12px' }}>
-                      <label className="form-label" style={{ marginBottom: '6px', display: 'block', fontSize: '12px' }}>
+                      <label id="checkout-payment-method-label" className="form-label" style={{ marginBottom: '6px', display: 'block', fontSize: '12px' }}>
                         Payment Method
                       </label>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                      <div role="group" aria-labelledby="checkout-payment-method-label" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
                         {[
                           { id: 'cash', label: 'Cash', icon: <Banknote size={15} /> },
                           { id: 'momo', label: 'MoMo', icon: <Smartphone size={15} /> },
@@ -910,6 +970,7 @@ export default function Checkout() {
                             key={m.id}
                             type="button"
                             onClick={() => setPaymentMethod(m.id)}
+                            aria-pressed={paymentMethod === m.id}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -953,6 +1014,7 @@ export default function Checkout() {
                           <input
                             type="text"
                             placeholder="Customer name *"
+                            aria-label="Customer name"
                             className="form-input"
                             value={customerName}
                             onChange={e => setCustomerName(e.target.value)}
@@ -963,6 +1025,7 @@ export default function Checkout() {
                           <input
                             type="text"
                             placeholder="Phone number (optional)"
+                            aria-label="Customer phone number (optional)"
                             className="form-input"
                             value={customerPhone}
                             onChange={e => setCustomerPhone(e.target.value)}
@@ -1061,7 +1124,13 @@ export default function Checkout() {
                       <span style={{ fontWeight: 800, fontSize: '18px', color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
                         {formatCurrency(sale.totalAmount)}
                       </span>
-                      <button className="btn btn-outline btn-sm" style={{ padding: '6px 12px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        style={{ padding: '6px 12px' }}
+                        aria-label={`View receipt for sale ${sale._id?.slice(-8) || 'OFFLINE'}`}
+                        onClick={(e) => { e.stopPropagation(); setShowReceipt(sale); }}
+                      >
                         <Receipt size={14} style={{ marginRight: 4 }} /> Receipt
                       </button>
                     </div>
@@ -1075,10 +1144,10 @@ export default function Checkout() {
         {/* Receipt Modal */}
       {showReceipt && (
         <div className="modal-overlay" onClick={() => setShowReceipt(null)}>
-          <div className="card" style={{ maxWidth: '500px', margin: '40px auto' }} onClick={e => e.stopPropagation()}>
+          <div className="card" role="dialog" aria-modal="true" aria-labelledby="checkout-receipt-title" style={{ maxWidth: '500px', margin: '40px auto' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px' }}>
-              <h2 style={{ fontSize: '20px', fontWeight: 700, display:'flex',alignItems:'center',gap:8 }}><Receipt size={20} /> Receipt</h2>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowReceipt(null)}><X size={20} /></button>
+              <h2 id="checkout-receipt-title" style={{ fontSize: '20px', fontWeight: 700, display:'flex',alignItems:'center',gap:8 }}><Receipt size={20} /> Receipt</h2>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setShowReceipt(null)} aria-label="Close receipt"><X size={20} /></button>
             </div>
 
             <div ref={receiptRef} style={{ padding: '20px', background: 'white', borderRadius: '8px', marginBottom: '24px' }}>

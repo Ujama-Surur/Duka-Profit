@@ -95,17 +95,15 @@ export default function Stock() {
     }
 
     setSavingAdjustment(true);
-    const currentStock = adjustingProduct.stock || 0;
-    const newStock = adjustmentType === 'add' 
-      ? currentStock + adjustmentQty 
-      : Math.max(0, currentStock - adjustmentQty);
+    const delta = adjustmentType === 'add' ? adjustmentQty : -adjustmentQty;
 
     try {
-      const { data } = await api.put(`/products/${adjustingProduct._id}`, {
-        ...adjustingProduct,
-        stock: newStock,
-        quantity: newStock // Keep in sync
+      // Relative change applied on the server, so sales made meanwhile are kept
+      const { data } = await api.patch(`/products/${adjustingProduct._id}/adjust-stock`, {
+        delta,
+        reason: adjustmentReason,
       });
+      const newStock = data.stock;
 
       toast.success(`Updated stock for ${adjustingProduct.productName}! New total: ${newStock}`);
       

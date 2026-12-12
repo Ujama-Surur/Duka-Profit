@@ -126,21 +126,25 @@ export default function StockIn() {
 
     setSaving(true);
     try {
-      const newStock = existingProduct.stock + stockUpdateQty;
-      const updates = {
-        ...existingProduct,
-        stock: newStock,
-      };
-
+      // Update the batch cost first (it can fail validation), then add stock
+      // with a relative server-side change so concurrent sales are kept.
       if (updateBatchCost) {
-        if (batchBaseCost) updates.baseCost = parseFloat(batchBaseCost);
-        if (batchExchangeRate) updates.purchaseExchangeRate = parseFloat(batchExchangeRate);
+        const costUpdates = {};
+        if (batchBaseCost) costUpdates.baseCost = parseFloat(batchBaseCost);
+        if (batchExchangeRate) costUpdates.purchaseExchangeRate = parseFloat(batchExchangeRate);
         if (batchBaseCost && batchExchangeRate) {
-          updates.costPrice = parseFloat(batchBaseCost) * parseFloat(batchExchangeRate);
+          costUpdates.costPrice = Math.round(parseFloat(batchBaseCost) * parseFloat(batchExchangeRate) * 100) / 100;
+        }
+        if (Object.keys(costUpdates).length > 0) {
+          await api.put(`/products/${existingProduct._id}`, costUpdates);
         }
       }
 
-      const { data } = await api.put(`/products/${existingProduct._id}`, updates);
+      const { data } = await api.patch(`/products/${existingProduct._id}/adjust-stock`, {
+        delta: stockUpdateQty,
+        reason: 'Stock in',
+      });
+      const newStock = data.stock;
       
       setExistingProduct(data);
       toast.success(`Stock updated! New quantity: ${newStock}`);

@@ -3,6 +3,10 @@ const { startOfDay, endOfDay, startOfWeek, endOfWeek, startOfMonth, endOfMonth, 
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
+const { getShopTimeZone, inZone } = require('../utils/shopTime');
+
+// Plain Date for Mongo queries (boundaries are computed in the shop's zone)
+const plain = (d) => new Date(d.getTime());
 
 const router = express.Router();
 router.use(protect);
@@ -11,17 +15,18 @@ router.use(protect);
 router.get('/', async (req, res) => {
   try {
     const userId = req.user._id;
-    const now = new Date();
+    // "Today", "this week" etc. follow the shop's clock, not the server's
+    const now = inZone(getShopTimeZone(req));
 
     // Date ranges
-    const todayStart = startOfDay(now);
-    const todayEnd = endOfDay(now);
-    const weekStart = startOfWeek(now, { weekStartsOn: 1 });
-    const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
-    const monthStart = startOfMonth(now);
-    const monthEnd = endOfMonth(now);
-    const yesterdayStart = startOfDay(subDays(now, 1));
-    const yesterdayEnd = endOfDay(subDays(now, 1));
+    const todayStart = plain(startOfDay(now));
+    const todayEnd = plain(endOfDay(now));
+    const weekStart = plain(startOfWeek(now, { weekStartsOn: 1 }));
+    const weekEnd = plain(endOfWeek(now, { weekStartsOn: 1 }));
+    const monthStart = plain(startOfMonth(now));
+    const monthEnd = plain(endOfMonth(now));
+    const yesterdayStart = plain(startOfDay(subDays(now, 1)));
+    const yesterdayEnd = plain(endOfDay(subDays(now, 1)));
 
     // Run aggregations in parallel
     const [todaySales, yesterdaySales, weeklySales, monthlySales, recentSales, bestProduct] = await Promise.all([
@@ -72,8 +77,8 @@ router.get('/', async (req, res) => {
     const chartData = [];
     for (let i = 6; i >= 0; i--) {
       const date = subDays(now, i);
-      const dayStart = startOfDay(date);
-      const dayEnd = endOfDay(date);
+      const dayStart = plain(startOfDay(date));
+      const dayEnd = plain(endOfDay(date));
 
       const [daySales] = await Sale.aggregate([
         { $match: { userId, createdAt: { $gte: dayStart, $lte: dayEnd } } },
@@ -130,8 +135,16 @@ router.get('/', async (req, res) => {
       console.warn('Non-fatal: could not compute currency protection metrics for dashboard:', currErr.message);
     }
 
+    // Used by the frontend to decide whether to show first-run onboarding
+    const [totalProducts, totalSales] = await Promise.all([
+      Product.countDocuments({ userId: req.user._id, isActive: true }),
+      Sale.countDocuments({ userId: req.user._id }),
+    ]);
+
     res.json({
       stats: {
+        totalProducts,
+        totalSales,
         todayProfit,
         todayChange,
         todaySalesCount: todaySales[0]?.count || 0,

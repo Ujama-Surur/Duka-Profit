@@ -63,8 +63,9 @@ export default function Layout() {
     };
   }, []);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    // Unsynced sales are kept on the device either way
+    await logout({ force: true });
     navigate('/login');
   };
 
