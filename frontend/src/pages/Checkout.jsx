@@ -181,8 +181,27 @@ export default function Checkout() {
 
     setManualBarcode(barcode);
     setShowScanner(false);
-    setLookupLoading(true);
 
+    // The product list on the device (also cached for offline use) has the
+    // barcodes, so scanning keeps working without a connection.
+    const addFromDevice = () => {
+      const local = products.find((p) => p.barcode && String(p.barcode).trim() === barcode);
+      if (!local) return false;
+      addToCart(local);
+      toast.success(`Added ${local.productName} to cart`);
+      setManualBarcode('');
+      setTimeout(() => {
+        if (barcodeInputRef.current) barcodeInputRef.current.focus();
+      }, 50);
+      return true;
+    };
+
+    if (!navigator.onLine) {
+      if (!addFromDevice()) toast.error('Product not found with this barcode');
+      return;
+    }
+
+    setLookupLoading(true);
     try {
       const { data } = await api.get(`/products/barcode/${encodeURIComponent(barcode)}`);
       if (data?.found && data?.product) {
@@ -199,6 +218,8 @@ export default function Checkout() {
     } catch (err) {
       if (err.response?.status === 404) {
         toast.error('Product not found with this barcode');
+      } else if (!err.response && addFromDevice()) {
+        // server unreachable: found in the product list on this device
       } else {
         toast.error('Failed to look up barcode');
       }
@@ -304,11 +325,11 @@ export default function Checkout() {
       };
 
       let newSale;
-      if (navigator.onLine) {
-        const { data } = await api.post('/sales/checkout', saleData);
-        newSale = data;
-      } else {
-        // Store offline
+      // Queue the sale on the device. Used offline, and also when the browser
+      // says "online" but the server can't be reached (Wi-Fi without internet,
+      // a timeout): the sale's key means it is recorded once even if the
+      // first attempt did reach the server.
+      const saveOffline = async () => {
         // soldAt: the sale is recorded at the time it was made, not when it syncs
         await offlineData.queueOperation({
           method: 'post',
@@ -322,6 +343,18 @@ export default function Checkout() {
           offline: true,
         };
         toast('Sale saved offline', { icon: <WifiOff size={16} /> });
+      };
+
+      if (navigator.onLine) {
+        try {
+          const { data } = await api.post('/sales/checkout', saleData);
+          newSale = data;
+        } catch (postErr) {
+          if (postErr.response) throw postErr; // the server answered: a real error
+          await saveOffline();
+        }
+      } else {
+        await saveOffline();
       }
 
       // Update local stock
@@ -425,6 +458,12 @@ export default function Checkout() {
 
   const printReceipt = (sale) => {
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      toast.error('Could not open print window. Please allow pop-ups.');
+      return;
+    }
+    // The print page can't reach back into the app (and its stored login)
+    printWindow.opener = null;
     printWindow.document.write(`
       <html>
         <head>

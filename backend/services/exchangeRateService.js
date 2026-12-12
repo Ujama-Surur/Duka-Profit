@@ -13,6 +13,25 @@ const SUPPORTED_CURRENCIES = [
   { code: 'GBP', name: 'British Pound', symbol: '£', defaultRounding: 'none' },
 ];
 
+
+// Selling prices round UP to the rounding step. Rounding to the nearest step
+// could put a suggestion below cost (1,495 -> 1,000 with the 1,000 rule).
+function roundPriceUp(amount, roundingRule = 'none') {
+  const num = Number(amount);
+  if (isNaN(num)) return 0;
+  const rule = String(roundingRule).toLowerCase();
+  const step = ['1', '5', '10', '50', '100', '500', '1000'].includes(rule) ? Number(rule) : 0.01;
+  // The small epsilon keeps exact multiples (e.g. 1500.0000001) from jumping a step
+  const rounded = Math.ceil(num / step - 1e-9) * step;
+  return step < 1 ? Math.round(rounded * 100) / 100 : rounded;
+}
+
+// A margin of 0 is a real choice; only a missing margin falls back to 15%
+function marginOrDefault(value, fallback = 15) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : fallback;
+}
 /**
  * Round a monetary amount according to the configured rounding rule
  */
@@ -243,9 +262,9 @@ async function recalculateProductCosts(userId, baseCurrency, targetCurrency, rat
       const numericBaseCost = parseFloat(product.baseCost || 0);
       if (numericBaseCost > 0) {
         const calculatedReplacement = roundPrice(numericBaseCost * rate, roundingRule);
-        const targetMargin = product.targetMargin !== undefined ? parseFloat(product.targetMargin) : 15;
-        // Suggested selling price = replacement cost * (1 + margin / 100)
-        const calculatedSuggested = roundPrice(calculatedReplacement * (1 + targetMargin / 100), roundingRule);
+        const targetMargin = marginOrDefault(product.targetMargin);
+        // Suggested selling price = replacement cost * (1 + margin / 100), rounded up
+        const calculatedSuggested = roundPriceUp(calculatedReplacement * (1 + targetMargin / 100), roundingRule);
 
         const currentSelling = parseFloat(product.sellingPrice || 0);
 
@@ -557,6 +576,41 @@ async function reconcileOfflineRates(userId, incomingRates, user = null) {
 
       // Check current rate for conflict (>1% variance)
       const current = await getCurrentRate(userId, baseCurrency, targetCurrency);
+
+      // A rate entered on a device that was offline can be older than the
+      // rate set since (e.g. before a devaluation). Making it active would
+      // reprice every product from a stale rate, so keep it as history only.
+      const incomingAt = timestamp ? new Date(timestamp) : new Date();
+      if (
+        current &&
+        current.effectiveDate &&
+        !Number.isNaN(incomingAt.getTime()) &&
+        incomingAt < new Date(current.effectiveDate)
+      ) {
+        await ExchangeRate.create({
+          userId,
+          baseCurrency: String(baseCurrency || 'USD').toUpperCase().trim(),
+          targetCurrency: String(targetCurrency || 'SSP').toUpperCase().trim(),
+          rate: parseFloat(rate),
+          previousRate: null,
+          changePercent: 0,
+          source: 'offline_sync',
+          status: 'superseded',
+          createdBy: user?._id || userId,
+          offlineSyncId: offlineSyncId || null,
+          effectiveDate: incomingAt,
+          notes: 'Synced from offline device; older than the current rate, kept as history',
+        });
+        conflicts.push({
+          offlineSyncId,
+          incomingRate: parseFloat(rate),
+          currentRate: current.rate,
+          timestamp,
+          reason: 'older_than_current',
+        });
+        synced++;
+        continue;
+      }
       if (current && Math.abs(current.rate - parseFloat(rate)) / current.rate > 0.01) {
         conflicts.push({
           offlineSyncId,
@@ -589,6 +643,8 @@ async function reconcileOfflineRates(userId, incomingRates, user = null) {
 module.exports = {
   SUPPORTED_CURRENCIES,
   roundPrice,
+  roundPriceUp,
+  marginOrDefault,
   getCurrencySettings,
   updateCurrencySettings,
   getCurrentRate,

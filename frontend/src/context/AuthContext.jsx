@@ -61,6 +61,15 @@ export function AuthProvider({ children }) {
     };
     trySync();
     const timer = setInterval(trySync, 2 * 60 * 1000);
+
+    // Amounts are labelled with the shop's selling currency. It used to be
+    // restored only when the Settings page opened, so after signing in again
+    // every amount showed RWF.
+    api.get('/currency/settings')
+      .then(({ data }) => {
+        if (data?.sellingCurrency) localStorage.setItem('duka_selling_currency', data.sellingCurrency);
+      })
+      .catch(() => {});
     return () => clearInterval(timer);
   }, [userId]);
 

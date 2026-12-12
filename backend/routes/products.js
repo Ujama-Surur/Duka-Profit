@@ -164,7 +164,7 @@ router.post('/', [
       const activeRate = await exchangeRateService.getCurrentRate(req.user._id, productCurrency, sellingCurrency);
       const effectiveRate = activeRate?.rate || parsedPurchaseRate;
       currentReplacementCost = exchangeRateService.roundPrice(parsedBaseCost * effectiveRate, settings.roundingRule);
-      suggestedSellingPrice = exchangeRateService.roundPrice(currentReplacementCost * (1 + parsedTargetMargin / 100), settings.roundingRule);
+      suggestedSellingPrice = exchangeRateService.roundPriceUp(currentReplacementCost * (1 + parsedTargetMargin / 100), settings.roundingRule);
 
       if (pricingMode !== 'fixed') {
         if (parsedSell > 0 && parsedSell < currentReplacementCost) {
@@ -349,8 +349,8 @@ router.put('/:id', [
       const effectiveRate = activeRate?.rate || product.purchaseExchangeRate || 1;
 
       product.currentReplacementCost = exchangeRateService.roundPrice(product.baseCost * effectiveRate, settings.roundingRule);
-      product.suggestedSellingPrice = exchangeRateService.roundPrice(
-        product.currentReplacementCost * (1 + (product.targetMargin || 15) / 100),
+      product.suggestedSellingPrice = exchangeRateService.roundPriceUp(
+        product.currentReplacementCost * (1 + exchangeRateService.marginOrDefault(product.targetMargin) / 100),
         settings.roundingRule
       );
 

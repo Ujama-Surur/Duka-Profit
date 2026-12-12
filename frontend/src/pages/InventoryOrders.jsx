@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate } from '../utils/api';
+import { escapeHtml } from '../utils/escapeHtml';
 import styles from './InventoryOrders.module.css';
 import { 
   FileText, Plus, Search, Trash2, Printer, Check, X, 
@@ -241,13 +242,23 @@ export default function InventoryOrders() {
 
   const printOrder = (order) => {
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      toast.error('Allow pop-ups for this app to print orders.');
+      return;
+    }
+    // The print page can't reach back into the app (and its stored login)
+    printWindow.opener = null;
     const orderDate = new Date(order.createdAt);
     const dateStr = orderDate.toLocaleDateString();
+    // Every value from the order is escaped: a product name or note such as
+    // <img onerror=...> must print as text, not run as script.
+    const orderNo = escapeHtml(order.orderNumber);
+    const status = ['pending', 'approved', 'rejected'].includes(order.status) ? order.status : 'pending';
     
     printWindow.document.write(`
       <html>
         <head>
-          <title>Order Receipt - ${order.orderNumber}</title>
+          <title>Order Receipt - ${orderNo}</title>
           <style>
             body { font-family: 'Inter', sans-serif; padding: 40px; color: #1f2937; }
             h1 { font-size: 24px; font-weight: 800; text-align: center; color: #16a34a; margin-bottom: 4px; }
@@ -271,15 +282,15 @@ export default function InventoryOrders() {
         </head>
         <body>
           <h1>Stock Replenishment Order</h1>
-          <div class="header-subtitle">${order.orderNumber}</div>
+          <div class="header-subtitle">${orderNo}</div>
           
           <div class="meta-section">
             <div class="meta-col">
               <p><span class="meta-label">Date Generated:</span> <span class="meta-val">${dateStr}</span></p>
-              <p><span class="meta-label">Order Number:</span> <span class="meta-val">${order.orderNumber}</span></p>
+              <p><span class="meta-label">Order Number:</span> <span class="meta-val">${orderNo}</span></p>
             </div>
             <div class="meta-col" style="text-align: right;">
-              <p><span class="meta-label">Status:</span> <span class="badge status-${order.status}">${order.status}</span></p>
+              <p><span class="meta-label">Status:</span> <span class="badge status-${status}">${status}</span></p>
               ${order.approvedAt ? `<p><span class="meta-label">Approved:</span> <span class="meta-val">${new Date(order.approvedAt).toLocaleDateString()}</span></p>` : ''}
             </div>
           </div>
@@ -297,8 +308,8 @@ export default function InventoryOrders() {
             <tbody>
               ${order.items.map(item => `
                 <tr>
-                  <td style="font-weight:600;">${item.productName}</td>
-                  <td>${item.quantity}</td>
+                  <td style="font-weight:600;">${escapeHtml(item.productName)}</td>
+                  <td>${escapeHtml(item.quantity)}</td>
                   <td>${formatCurrency(item.buyingPrice)}</td>
                   <td>${formatCurrency(item.sellingPrice)}</td>
                   <td style="font-weight:600;">${formatCurrency(item.buyingPrice * item.quantity)}</td>
@@ -312,7 +323,7 @@ export default function InventoryOrders() {
             <div><span class="total-label">Projected Sales Value:</span> <span class="total-val">${formatCurrency(order.totalSellingValue)}</span></div>
           </div>
 
-          ${order.notes ? `<div style="margin-top:24px; padding:16px; background:#f9fafb; border-radius:8px;"><p style="margin:0 0 4px 0; font-weight:600; font-size:13px; color:#4b5563;">Notes:</p><p style="margin:0; font-size:14px; color:#1f2937;">${order.notes}</p></div>` : ''}
+          ${order.notes ? `<div style="margin-top:24px; padding:16px; background:#f9fafb; border-radius:8px;"><p style="margin:0 0 4px 0; font-weight:600; font-size:13px; color:#4b5563;">Notes:</p><p style="margin:0; font-size:14px; color:#1f2937;">${escapeHtml(order.notes)}</p></div>` : ''}
 
           <div class="footer">
             Duka Profit Inventory Control System

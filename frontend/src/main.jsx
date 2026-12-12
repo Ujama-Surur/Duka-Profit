@@ -6,33 +6,44 @@ import './utils/pwaInstall';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/plus-jakarta-sans';
 
-// Helps debugging blank/white screens by surfacing uncaught runtime errors.
+// Development only: surface uncaught errors on screen to debug white screens.
+// Built with textContent (never innerHTML, so error text can't inject markup)
+// and dismissible. In production errors go to the console only: a permanent
+// red box over the till for a harmless network error helped nobody.
 const showError = (title, err) => {
-  let errorContainer = document.getElementById('error-container');
-  if (!errorContainer) {
-    errorContainer = document.createElement('div');
-    errorContainer.id = 'error-container';
-    document.body.prepend(errorContainer);
+  let box = document.getElementById('error-container');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'error-container';
+    box.setAttribute('role', 'alert');
+    box.style.cssText =
+      'padding:20px;background:#FEF2F2;color:#991B1B;font-family:sans-serif;border:2px solid #FECACA;' +
+      'border-radius:8px;margin:20px;position:relative;z-index:9999;';
+    document.body.prepend(box);
   }
-  errorContainer.innerHTML = `
-    <div style="padding: 20px; background: #FEF2F2; color: #991B1B; font-family: sans-serif; border: 2px solid #FECACA; border-radius: 8px; margin: 20px; position: relative; z-index: 9999;">
-      <h2 style="margin-top: 0">${title}</h2>
-      <pre style="white-space: pre-wrap; font-size: 14px;">${err?.stack || err?.message || err}</pre>
-      <p style="font-size: 13px; opacity: 0.8; margin-bottom: 0">Check the browser console for more details.</p>
-    </div>
-  `;
+  box.replaceChildren();
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = 'Dismiss';
+  close.style.cssText = 'position:absolute;top:12px;right:12px;';
+  close.onclick = () => box.remove();
+  const heading = document.createElement('h2');
+  heading.style.marginTop = '0';
+  heading.textContent = title;
+  const details = document.createElement('pre');
+  details.style.cssText = 'white-space:pre-wrap;font-size:14px;';
+  details.textContent = String(err?.stack || err?.message || err);
+  box.append(close, heading, details);
 };
 
 window.addEventListener('error', (event) => {
-  const err = event.error;
-  console.error('Uncaught error:', err);
-  showError('Critical Runtime Error', err);
+  console.error('Uncaught error:', event.error);
+  if (import.meta.env.DEV) showError('Critical Runtime Error', event.error);
 });
 
 window.addEventListener('unhandledrejection', (event) => {
-  const reason = event.reason;
-  console.error('Unhandled rejection:', reason);
-  showError('Unhandled Promise Rejection', reason);
+  console.error('Unhandled rejection:', event.reason);
+  if (import.meta.env.DEV) showError('Unhandled Promise Rejection', event.reason);
 });
 
 ReactDOM.createRoot(document.getElementById('root')).render(

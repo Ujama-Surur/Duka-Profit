@@ -1,5 +1,9 @@
 import { Html5Qrcode } from "html5-qrcode";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+// The camera decodes about 10 frames a second, so one barcode held in view is
+// read many times. Send it once, then ignore the same code for this long.
+const SAME_CODE_COOLDOWN_MS = 1500;
 import toast from "react-hot-toast";
 import { io } from "socket.io-client";
 import { getSocketUrl } from "../utils/socketUrl";
@@ -16,6 +20,20 @@ export default function RemoteScanner() {
   const [deviceName, setDeviceName] = useState("");
   const [pairingToken, setPairingToken] = useState("");
   const [socket, setSocket] = useState(null);
+  const lastSentRef = useRef({ code: null, at: 0 });
+
+  // Release the camera when leaving the page
+  useEffect(() => {
+    return () => {
+      if (!scannerRef) return;
+      try {
+        const stopping = scannerRef.stop();
+        if (stopping && stopping.catch) stopping.catch(() => {});
+      } catch {
+        // not scanning
+      }
+    };
+  }, [scannerRef]);
   const [lastBarcode, setLastBarcode] = useState("");
   const [scanCount, setScanCount] = useState(0);
   const [connectionError, setConnectionError] = useState("");
@@ -140,6 +158,13 @@ export default function RemoteScanner() {
         { facingMode: "environment" },
         { fps: 10, qrbox: { width: 250, height: 250 } },
         (decodedText) => {
+          // Same code still in front of the camera: already sent
+          const now = Date.now();
+          if (lastSentRef.current.code === decodedText && now - lastSentRef.current.at < SAME_CODE_COOLDOWN_MS) {
+            return;
+          }
+          lastSentRef.current = { code: decodedText, at: now };
+
           // Barcode detected
           setLastBarcode(decodedText);
           setScanCount((prev) => prev + 1);

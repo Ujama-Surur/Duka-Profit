@@ -347,21 +347,27 @@ export default function Products() {
         // applies the change the user made and keeps sales made meanwhile.
         payload.stockBefore = editItem.stock ?? editItem.quantity ?? 0;
         const { data } = await api.put(`/products/${editItem._id}`, payload);
-        setProducts((prev) =>
-          prev.map((p) => (p._id === editItem._id ? data : p)),
-        );
+        const next = products.map((p) => (p._id === editItem._id ? data : p));
+        setProducts(next);
+        await offlineData.set("products", next);
         toast.success("Product updated!");
       } else {
         const { data } = await api.post("/products", payload);
-        setProducts((prev) => [data, ...prev]);
+        const next = [data, ...products];
+        setProducts(next);
+        await offlineData.set("products", next);
         toast.success("Product added!");
       }
       closeModal();
-      await offlineData.set("products", products);
     } catch (err) {
-      if (!navigator.onLine) {
-        toast("Saved offline — will sync when connected", { icon: <WifiOff size={16} /> });
-        closeModal();
+      if (!err.response) {
+        // Product changes are not queued offline: say so and keep the form
+        // open so nothing typed is lost (this used to claim "saved offline"
+        // and close the form, silently discarding the change).
+        toast.error("No connection: the product was not saved. Try again when you're back online.", {
+          icon: <WifiOff size={16} />,
+          duration: 6000,
+        });
       } else if (err.response?.status === 409 && err.response.data?.code === 'STOCK_CHANGED') {
         const fresh = err.response.data.product;
         if (fresh) setProducts((prev) => prev.map((p) => (p._id === fresh._id ? fresh : p)));

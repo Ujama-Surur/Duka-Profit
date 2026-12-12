@@ -192,11 +192,11 @@ export default function Sales() {
       };
 
       let newSale;
-      if (navigator.onLine) {
-        const { data } = await api.post('/sales', saleData);
-        newSale = data;
-      } else {
-        // Store offline
+      // Queue the sale on the device. Used offline, and also when the browser
+      // says "online" but the server can't be reached (Wi-Fi without internet,
+      // a timeout): the sale's key means it is recorded once even if the
+      // first attempt did reach the server.
+      const saveOffline = async () => {
         // Keep when it was sold and the price charged, so the sale lands on
         // the right day at the right amount when it syncs later
         await offlineData.queueOperation({
@@ -213,6 +213,18 @@ export default function Sales() {
           offline: true,
         };
         toast('Sale saved offline', { icon: <WifiOff size={16} /> });
+      };
+
+      if (navigator.onLine) {
+        try {
+          const { data } = await api.post('/sales', saleData);
+          newSale = data;
+        } catch (postErr) {
+          if (postErr.response) throw postErr; // the server answered: a real error
+          await saveOffline();
+        }
+      } else {
+        await saveOffline();
       }
 
       setSales(prev => [newSale, ...prev.slice(0, 19)]);
@@ -274,6 +286,8 @@ export default function Sales() {
       toast.error('Could not open print window. Please allow popups.');
       return;
     }
+    // The print page can't reach back into the app (and its stored login)
+    printWindow.opener = null;
     const storeTitle = escapeHtml(user?.storeName || 'Duka Profit');
     const header = user?.receiptHeader ? `<div class="receipt-header">${escapeHtml(user.receiptHeader)}</div>` : '';
     const footer = escapeHtml(user?.receiptFooter || 'Thank you for your purchase!');

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { getSocketUrl } from '../utils/socketUrl';
 import toast from 'react-hot-toast';
@@ -7,6 +7,13 @@ import { useAuth } from '../context/AuthContext';
 import { Smartphone, QrCode } from 'lucide-react';
 
 export default function RemoteScannerPairing({ onBarcodeScanned }) {
+  // Keep the latest callback in a ref: the parent passes a new function on
+  // every render, and depending on it reconnected the socket each time (scans
+  // sent during the reconnect were lost).
+  const onScanRef = useRef(onBarcodeScanned);
+  useEffect(() => {
+    onScanRef.current = onBarcodeScanned;
+  }, [onBarcodeScanned]);
   const { user } = useAuth();
   const [showQR, setShowQR] = useState(false);
   const [qrCode, setQrCode] = useState('');
@@ -48,8 +55,8 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
 
     newSocket.on('barcode:scanned', (data) => {
       console.log('Barcode received from remote scanner:', data);
-      if (onBarcodeScanned) {
-        onBarcodeScanned(data.barcode, data.deviceId);
+      if (onScanRef.current) {
+        onScanRef.current(data.barcode, data.deviceId);
       }
       toast.success(`Scanned from ${data.deviceId}: ${data.barcode}`);
     });
@@ -59,7 +66,7 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
     return () => {
       newSocket.disconnect();
     };
-  }, [onBarcodeScanned, user?._id, user?.id]);
+  }, [user?._id, user?.id]);
 
   const generateQRCode = async () => {
     setLoading(true);

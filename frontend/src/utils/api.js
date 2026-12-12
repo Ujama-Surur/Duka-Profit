@@ -58,23 +58,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config;
-
-    // Retry logic for network errors
-    if (
-      !originalRequest._retry &&
-      (error.code === "NETWORK_ERROR" || error.code === "TIMEOUT") &&
-      (originalRequest._retryCount || 0) < 3
-    ) {
-      originalRequest._retry = true;
-      originalRequest._retryCount = (originalRequest._retryCount || 0) + 1;
-
-      // Exponential backoff
-      const delay = Math.pow(2, originalRequest._retryCount) * 1000;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      return api(originalRequest);
-    }
-
+    // No automatic retries here: retrying a POST could repeat a change.
+    // Sales carry an idempotency key and are retried by their pages and the
+    // offline queue instead.
     // Handle 401 unauthorized
     if (error.response?.status === 401) {
       localStorage.removeItem("duka_token");

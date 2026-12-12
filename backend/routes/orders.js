@@ -160,8 +160,8 @@ router.put('/:id/approve', async (req, res, next) => {
           );
           const effectiveRate = currentRate?.rate || set.purchaseExchangeRate || product.purchaseExchangeRate || 1;
           set.currentReplacementCost = exchangeRateService.roundPrice(baseCost * effectiveRate, settings.roundingRule);
-          set.suggestedSellingPrice = exchangeRateService.roundPrice(
-            set.currentReplacementCost * (1 + (product.targetMargin || 15) / 100),
+          set.suggestedSellingPrice = exchangeRateService.roundPriceUp(
+            set.currentReplacementCost * (1 + exchangeRateService.marginOrDefault(product.targetMargin) / 100),
             settings.roundingRule
           );
           if (product.pricingMode !== 'fixed') {

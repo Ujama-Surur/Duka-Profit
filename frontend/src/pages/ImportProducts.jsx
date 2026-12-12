@@ -153,7 +153,14 @@ export default function ImportProducts() {
   };
 
   const downloadSampleCsv = () => {
-    window.open('/sample-products.csv', '_blank');
+    // A download link works in the browser and in the desktop app (where
+    // opening a new window to an app file is blocked)
+    const link = document.createElement('a');
+    link.href = 'sample-products.csv';
+    link.download = 'sample-products.csv';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   const downloadErrorReport = () => {
