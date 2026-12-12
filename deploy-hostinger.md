@@ -177,16 +177,16 @@ Follow the interactive prompts. Certbot will automatically inject SSL keys and u
 
 ## 🌱 Seeding Demo Data
 
-Once the application is up and running:
-1. Navigate to the backend directory on your server:
-   ```bash
-   cd /var/www/duka-profit/backend
-   node utils/seed.js
-   ```
-2. This will seed the MongoDB database with:
-   - Demo admin: `demo@duka.rw` with password `password123`.
-   - Default Trial License Key: `DUKA-DEMO-2024-FREE`.
-   - Sample products & 30-day transaction logs.
+Do **not** run `utils/seed.js` on the production server; it refuses to run
+when `NODE_ENV=production`. The server creates the default plans and the
+public demo trial key (`DUKA-DEMO-2024-FREE`, a one-time 14-day trial per
+account) by itself on startup.
+
+To create your admin account, register normally in the app, then run:
+```bash
+cd /var/www/duka-profit/backend
+node scripts/set-admin.js you@example.com
+```
 
 ---
 
