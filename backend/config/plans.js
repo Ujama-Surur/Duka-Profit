@@ -62,25 +62,58 @@ const plans = [
 ];
 
 /**
- * Payment instructions for manual Mobile Money transfer
+ * Payment instructions for manual Mobile Money transfer.
+ *
+ * The placeholder numbers are only used outside production. In production a
+ * network whose env vars are missing is returned as null (shown to customers
+ * as unavailable), so nobody is ever told to send money to a placeholder code
+ * that may belong to a stranger.
  */
-const getPaymentInstructions = () => ({
-  currency: 'RWF',
-  momo: {
-    network: 'MTN Mobile Money',
-    codeType: 'MoMo Pay Code',
-    code: process.env.MOMO_PAY_CODE || '055123',
-    accountName: process.env.MOMO_RECIPIENT_NAME || 'DUKA PROFIT LTD',
-    ussdGuide: '*182*8*1*CODE*AMOUNT#',
-  },
-  airtel: {
-    network: 'Airtel Money',
-    codeType: 'Airtel Money Number',
-    phone: process.env.AIRTEL_MONEY_PHONE || '+250730000000',
-    accountName: process.env.AIRTEL_RECIPIENT_NAME || 'DUKA PROFIT LTD',
-    ussdGuide: '*182*1*1*PHONE*AMOUNT#',
-  },
-});
+const DEV_PLACEHOLDERS = {
+  MOMO_PAY_CODE: '055123',
+  MOMO_RECIPIENT_NAME: 'DUKA PROFIT LTD',
+  AIRTEL_MONEY_PHONE: '+250730000000',
+  AIRTEL_RECIPIENT_NAME: 'DUKA PROFIT LTD',
+};
+
+const setting = (name) => {
+  const value = (process.env[name] || '').trim();
+  if (value) return value;
+  return process.env.NODE_ENV === 'production' ? '' : DEV_PLACEHOLDERS[name];
+};
+
+const getPaymentInstructions = () => {
+  const momoCode = setting('MOMO_PAY_CODE');
+  const airtelPhone = setting('AIRTEL_MONEY_PHONE');
+  return {
+    currency: 'RWF',
+    momo: momoCode
+      ? {
+          network: 'MTN Mobile Money',
+          codeType: 'MoMo Pay Code',
+          code: momoCode,
+          accountName: setting('MOMO_RECIPIENT_NAME') || 'DUKA PROFIT',
+          ussdGuide: '*182*8*1*CODE*AMOUNT#',
+        }
+      : null,
+    airtel: airtelPhone
+      ? {
+          network: 'Airtel Money',
+          codeType: 'Airtel Money Number',
+          phone: airtelPhone,
+          accountName: setting('AIRTEL_RECIPIENT_NAME') || 'DUKA PROFIT',
+          ussdGuide: '*182*1*1*PHONE*AMOUNT#',
+        }
+      : null,
+  };
+};
+
+if (process.env.NODE_ENV === 'production') {
+  const { momo, airtel } = getPaymentInstructions();
+  if (!momo && !airtel) {
+    console.warn('Manual payments are disabled: set MOMO_PAY_CODE and/or AIRTEL_MONEY_PHONE in backend/.env.');
+  }
+}
 
 module.exports = {
   plans,
