@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { syncPendingOperations } from '../../utils/api';
 import Logo from '../common/Logo';
 import NotificationsSimple from '../NotificationsSimple';
+import SyncProblems from '../SyncProblems';
 import { useInstallPrompt } from '../../utils/pwaInstall';
 import styles from './LayoutEnhanced.module.css';
 import {
@@ -314,6 +315,8 @@ const LayoutEnhanced = () => {
                 <span className={styles.hideMobile}>Install app</span>
               </button>
             )}
+
+            <SyncProblems />
 
             <NotificationsSimple />
 

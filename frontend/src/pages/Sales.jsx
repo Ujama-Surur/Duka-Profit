@@ -202,7 +202,8 @@ export default function Sales() {
         await offlineData.queueOperation({
           method: 'post',
           url: '/sales',
-          data: { ...saleData, soldAt: new Date().toISOString(), unitPrice: selectedProduct?.sellingPrice },
+          // productName: lets a refused sale be shown by name even if the product is gone
+          data: { ...saleData, soldAt: new Date().toISOString(), unitPrice: selectedProduct?.sellingPrice, productName: selectedProduct?.productName },
         });
         newSale = {
           ...saleData,

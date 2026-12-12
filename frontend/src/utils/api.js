@@ -176,6 +176,33 @@ export const offlineData = {
       console.error("Error clearing offline cache:", e);
     }
   },
+  // Queued operations the server refused (e.g. product deleted, out of
+  // stock). They are kept apart so they are not retried every few minutes
+  // forever, and the user can retry or discard each one.
+  async getFailed(userId) {
+    try {
+      const failed = (await pendingStore.getItem("failed")) || [];
+      return userId ? failed.filter(op => !op.ownerId || op.ownerId === userId) : failed;
+    } catch {
+      return [];
+    }
+  },
+  async retryFailed(id) {
+    const failed = (await pendingStore.getItem("failed")) || [];
+    const op = failed.find(f => f.id === id);
+    if (!op) return;
+    const { rejectedReason, rejectedAt, ...clean } = op;
+    void rejectedReason; void rejectedAt;
+    const queue = (await pendingStore.getItem("queue")) || [];
+    if (!queue.some(q => q.id === id)) queue.push(clean);
+    await pendingStore.setItem("queue", queue);
+    await pendingStore.setItem("failed", failed.filter(f => f.id !== id));
+  },
+  async discardFailed(id) {
+    const failed = (await pendingStore.getItem("failed")) || [];
+    await pendingStore.setItem("failed", failed.filter(f => f.id !== id));
+    notifySyncProblems();
+  },
   async clearQueue() {
     try {
       await pendingStore.removeItem("queue");
@@ -191,6 +218,16 @@ export const offlineData = {
     }
   },
 };
+
+// A refusal from the server: retrying the same request won't change it.
+// Not: sign-in (401), plan/permission (403, fixed by renewing), timeouts and
+// rate limits, or no answer at all; those stay queued and are retried.
+const isServerRejection = (err) => {
+  const status = err?.response?.status;
+  return status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+};
+
+const notifySyncProblems = () => window.dispatchEvent(new Event("duka:sync-problems"));
 
 // Sync pending operations when online. Single-flight: the online event,
 // logout and other callers share one running sync, so the same queued sale is
@@ -222,6 +259,9 @@ const runSync = async () => {
 
   let synced = 0;
   const remaining = [...otherAccounts];
+  const rejected = [];
+  const reject = (op, reason) =>
+    rejected.push({ ...op, rejectedReason: String(reason || 'Refused by the server'), rejectedAt: new Date().toISOString() });
 
   // Batch sync exchange rate operations
   if (rateOps.length > 0) {
@@ -262,13 +302,12 @@ const runSync = async () => {
       }
       
       if (response.data.errors.length > 0) {
-        toast.error(`${response.data.errors.length} sale(s) failed to sync`);
-        // Keep failed operations in queue, matched by their offlineSyncId
-        // (the server echoes back the payload it received, which includes it).
-        const failedSyncIds = new Set(response.data.errors.map(e => e.sale?.offlineSyncId));
+        // Refused sales (matched by their offlineSyncId, which the server
+        // echoes back) go to the "needs attention" list with the reason.
+        const reasons = new Map(response.data.errors.map(e => [e.sale?.offlineSyncId, e.error]));
         salesData.forEach((payload, i) => {
-          if (failedSyncIds.has(payload.offlineSyncId)) {
-            remaining.push({ ...salesOps[i], id: payload.offlineSyncId });
+          if (reasons.has(payload.offlineSyncId)) {
+            reject({ ...salesOps[i], id: payload.offlineSyncId }, reasons.get(payload.offlineSyncId));
           }
         });
       }
@@ -289,9 +328,18 @@ const runSync = async () => {
         : op.data;
       await api[op.method](op.url, data);
       synced++;
-    } catch {
-      remaining.push(op);
+    } catch (err) {
+      if (isServerRejection(err)) reject(op, err.response?.data?.message);
+      else remaining.push(op);
     }
+  }
+
+  if (rejected.length) {
+    const failed = (await pendingStore.getItem("failed")) || [];
+    const ids = new Set(rejected.map(op => op.id));
+    await pendingStore.setItem("failed", [...failed.filter(f => !ids.has(f.id)), ...rejected]);
+    toast.error(`${rejected.length} offline sale(s) could not be recorded. Open "Not synced" at the top to review them.`, { duration: 7000 });
+    notifySyncProblems();
   }
 
   // Keep anything queued while this sync was running

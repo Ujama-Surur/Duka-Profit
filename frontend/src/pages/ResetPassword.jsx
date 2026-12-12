@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import api from '../utils/api-enhanced';
+import api from '../utils/api';
 import Logo from '../components/common/Logo';
 import styles from './Auth.module.css';
 

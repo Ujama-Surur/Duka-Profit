@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { useAuth } from "../context/AuthContext";
 import Logo from '../components/common/Logo';
-import api from '../utils/api-enhanced';
+import api from '../utils/api';
 import styles from './Auth.module.css';
 import { Eye, EyeOff } from 'lucide-react';
 
