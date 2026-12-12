@@ -196,7 +196,13 @@ export default function Sales() {
         newSale = data;
       } else {
         // Store offline
-        await offlineData.queueOperation({ method: 'post', url: '/sales', data: saleData });
+        // Keep when it was sold and the price charged, so the sale lands on
+        // the right day at the right amount when it syncs later
+        await offlineData.queueOperation({
+          method: 'post',
+          url: '/sales',
+          data: { ...saleData, soldAt: new Date().toISOString(), unitPrice: selectedProduct?.sellingPrice },
+        });
         newSale = {
           ...saleData,
           _id: `offline_${Date.now()}`,

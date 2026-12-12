@@ -28,6 +28,27 @@ async function findSingleSaleByKey(userId, key) {
   return existing ? { ...existing, product: existing.productId, alreadySynced: true } : null;
 }
 
+// Sales made offline are uploaded later. They carry the time they were made
+// (soldAt) and the price the customer was charged, so reports put them on the
+// right day at the right amount instead of the sync time and today's price.
+// A time in the future (device clock ahead) becomes now; anything older than
+// a year is ignored (sync time is used).
+const DAY_MS = 24 * 60 * 60 * 1000;
+function resolveSoldAt(value) {
+  if (!value) return undefined;
+  const t = new Date(value);
+  if (Number.isNaN(t.getTime())) return undefined;
+  const now = Date.now();
+  if (t.getTime() > now) return new Date(now);
+  if (t.getTime() < now - 366 * DAY_MS) return undefined;
+  return t;
+}
+const chargedPrice = (value) => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+};
+
 const isDuplicateKeyError = (err) => err && err.code === 11000 && err.keyPattern && err.keyPattern.offlineSyncId;
 
 // GET /api/sales
@@ -234,11 +255,16 @@ router.post('/checkout', premiumOrAdmin, [
   body('items.*.quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
   body('paymentMethod').optional().isIn(['cash', 'momo', 'card', 'bank', 'credit']).withMessage('Invalid payment method'),
   syncKeyRule('offlineSyncId'),
+  body('soldAt').optional({ values: 'falsy' }).isISO8601().withMessage('Invalid sale time'),
+  body('items.*.unitPrice').optional({ values: 'null' }).isFloat({ min: 0 }).withMessage('Invalid unit price'),
   validate,
  ], async (req, res) => {
    const decrementedItems = [];
    let sale = null;
    const saleKey = cleanKey(req.body.offlineSyncId);
+   // Only an offline sale being uploaded carries soldAt; its prices are the
+   // ones the customer actually paid. Live sales always use current prices.
+   const soldAt = resolveSoldAt(req.body.soldAt);
    try {
      const { items, paymentMethod = 'cash', customerName, customerPhone } = req.body;
 
@@ -280,6 +306,7 @@ router.post('/checkout', premiumOrAdmin, [
          productId: item.productId,
          quantity: qty,
          product: updatedProduct,
+         chargedPrice: soldAt ? chargedPrice(item.unitPrice) : undefined,
        });
      }
 
@@ -298,15 +325,16 @@ router.post('/checkout', premiumOrAdmin, [
      let totalProfit = 0;
      const saleItems = decrementedItems.map(item => {
        const product = item.product;
-       const subtotal = product.sellingPrice * item.quantity;
-       const profit = (product.sellingPrice - product.costPrice) * item.quantity;
+       const unitPrice = item.chargedPrice !== undefined ? item.chargedPrice : product.sellingPrice;
+       const subtotal = unitPrice * item.quantity;
+       const profit = (unitPrice - product.costPrice) * item.quantity;
        totalAmount += subtotal;
        totalProfit += profit;
        return {
          productId: product._id,
          productName: product.productName,
          quantity: item.quantity,
-         unitPrice: product.sellingPrice,
+         unitPrice,
          costPrice: product.costPrice,
          subtotal,
        };
@@ -319,6 +347,7 @@ router.post('/checkout', premiumOrAdmin, [
        totalAmount,
        totalProfit,
        offlineSyncId: saleKey,
+       ...(soldAt ? { createdAt: soldAt } : {}),
        paymentMethod,
        customerName: paymentMethod === 'credit' ? customerName : undefined,
        customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
@@ -372,6 +401,8 @@ router.post('/batch-sync', [
   body('sales').isArray({ max: 500 }).withMessage('Sales must be an array of at most 500 items'),
   body('sales.*.productId').isMongoId().withMessage('Invalid product ID'),
   body('sales.*.quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
+  body('sales.*.soldAt').optional({ values: 'falsy' }).isISO8601().withMessage('Invalid sale time'),
+  body('sales.*.unitPrice').optional({ values: 'null' }).isFloat({ min: 0 }).withMessage('Invalid unit price'),
   validate,
 ], async (req, res) => {
   try {
@@ -383,6 +414,8 @@ router.post('/batch-sync', [
     for (const saleData of sales) {
       try {
         const { productId, quantity, paymentMethod = 'cash', customerName, customerPhone, offlineSyncId } = saleData;
+        const soldAt = resolveSoldAt(saleData.soldAt);
+        const paidPrice = soldAt ? chargedPrice(saleData.unitPrice) : undefined;
 
         // Idempotency check for offline sync
         if (offlineSyncId) {
@@ -440,11 +473,12 @@ router.post('/batch-sync', [
             productId: product._id,
             quantity: qty,
             costPriceSnapshot: product.costPrice,
-            sellingPriceSnapshot: product.sellingPrice,
+            sellingPriceSnapshot: paidPrice !== undefined ? paidPrice : product.sellingPrice,
             paymentMethod,
             customerName: paymentMethod === 'credit' ? customerName : undefined,
             customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
             offlineSyncId: offlineSyncId || undefined,
+            ...(soldAt ? { createdAt: soldAt } : {}),
             profit: 0,
             revenue: 0,
           });
@@ -470,7 +504,7 @@ router.post('/batch-sync', [
         await Transaction.create({
           userId: req.user._id,
           type: paymentMethod === 'credit' ? 'debit_waiting' : 'income',
-          amount: sale.revenue || (product.sellingPrice * quantity),
+          amount: sale.revenue,
           category: 'sales',
           source: 'sale',
           referenceId: sale._id,

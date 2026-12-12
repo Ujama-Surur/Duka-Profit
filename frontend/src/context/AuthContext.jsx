@@ -49,6 +49,21 @@ export function AuthProvider({ children }) {
     initAuth();
   }, [refreshUser]);
 
+  // Upload offline sales whenever someone is signed in: at app start, right
+  // after sign-in, and every 2 minutes while online. Waiting only for the
+  // browser's "online" event left sales stuck on the device after a restart.
+  // syncPendingOperations is single-flight, so overlapping calls are safe.
+  const userId = user?._id || user?.id || null;
+  useEffect(() => {
+    if (!userId) return undefined;
+    const trySync = () => {
+      if (navigator.onLine) syncPendingOperations().catch(() => {});
+    };
+    trySync();
+    const timer = setInterval(trySync, 2 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [userId]);
+
   // The API layer signals an expired/invalid token; drop the in-memory user
   // so route guards send the user to /login instead of looping.
   useEffect(() => {

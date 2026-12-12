@@ -309,7 +309,12 @@ export default function Checkout() {
         newSale = data;
       } else {
         // Store offline
-        await offlineData.queueOperation({ method: 'post', url: '/sales/checkout', data: saleData });
+        // soldAt: the sale is recorded at the time it was made, not when it syncs
+        await offlineData.queueOperation({
+          method: 'post',
+          url: '/sales/checkout',
+          data: { ...saleData, soldAt: new Date().toISOString() },
+        });
         newSale = {
           ...saleData,
           _id: `offline_${Date.now()}`,

@@ -466,6 +466,30 @@ let pC;
   check('ISOLATION: another shop reusing a key gets its own sale', other.status === 201 && other.data._id !== s1.data._id, brief(other));
 }
 
+// ---------- Offline sales keep their time and charged price ----------
+{
+  const pb = (await api('POST', '/products', { token: tokB, body: { productName: `QA SoldAt ${stamp}`, costPrice: 500, sellingPrice: 1000, stock: 20, category: 'household' } })).data;
+  const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString();
+  const b = await api('POST', '/sales/batch-sync', { token: tokB, body: { sales: [{ productId: pb._id, quantity: 2, offlineSyncId: `soldat-${stamp}-1`, soldAt: twoDaysAgo, unitPrice: 900 }] } });
+  const r = b.data.results?.[0];
+  check('OFFLINE: batch-synced sale keeps the time it was made', r && new Date(r.createdAt).toISOString() === twoDaysAgo, brief(b));
+  check('OFFLINE: batch-synced sale uses the price charged (2 x 900 = 1800, profit 800)', r?.revenue === 1800 && r?.profit === 800, `revenue=${r?.revenue} profit=${r?.profit}`);
+
+  const future = new Date(Date.now() + 3 * 86400000).toISOString();
+  const f = await api('POST', '/sales/batch-sync', { token: tokB, body: { sales: [{ productId: pb._id, quantity: 1, offlineSyncId: `soldat-${stamp}-2`, soldAt: future }] } });
+  const fr = f.data.results?.[0];
+  check('OFFLINE: a sale time in the future (clock ahead) becomes now', fr && Math.abs(new Date(fr.createdAt) - Date.now()) < 60000, brief(f));
+
+  const c = await api('POST', '/sales/checkout', { token: tokB, body: { items: [{ productId: pb._id, quantity: 1, unitPrice: 950 }], soldAt: twoDaysAgo, offlineSyncId: `soldat-${stamp}-3` } });
+  check('OFFLINE: uploaded checkout keeps its time and charged price (950)', c.status === 201 && new Date(c.data.createdAt).toISOString() === twoDaysAgo && c.data.totalAmount === 950, brief(c));
+
+  const live = await api('POST', '/sales/checkout', { token: tokB, body: { items: [{ productId: pb._id, quantity: 1, unitPrice: 1 }] } });
+  check('SECURITY: a live checkout ignores a client-sent price (charged 1000, not 1)', live.status === 201 && live.data.totalAmount === 1000, brief(live));
+
+  const bad = await api('POST', '/sales/batch-sync', { token: tokB, body: { sales: [{ productId: pb._id, quantity: 1, soldAt: 'yesterday' }] } });
+  check('OFFLINE: invalid sale time rejected (400)', bad.status === 400, brief(bad));
+}
+
 console.log(results.join('\n'));
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`QA_EMAILS ${emailA} ${emailB}`);

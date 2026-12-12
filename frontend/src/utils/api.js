@@ -265,6 +265,8 @@ const runSync = async () => {
       const salesData = salesOps.map(op => ({
         ...op.data,
         offlineSyncId: op.data?.offlineSyncId || op.id || generateUUID(),
+        // Sales queued before soldAt existed: the queue time is when they were made
+        soldAt: op.data?.soldAt || op.timestamp,
       }));
       const response = await api.post('/sales/batch-sync', { sales: salesData });
       
@@ -296,7 +298,10 @@ const runSync = async () => {
   // Sync other operations individually
   for (const op of otherOps) {
     try {
-      await api[op.method](op.url, op.data);
+      const data = op.url === '/sales/checkout'
+        ? { ...op.data, soldAt: op.data?.soldAt || op.timestamp, offlineSyncId: op.data?.offlineSyncId || op.id }
+        : op.data;
+      await api[op.method](op.url, data);
       synced++;
     } catch {
       remaining.push(op);
