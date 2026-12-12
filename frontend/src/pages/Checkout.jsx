@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils/escapeHtml';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import api, { formatCurrency, formatDate, formatTime, offlineData } from '../utils/api';
+import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
 import BarcodeScanner from '../components/BarcodeScanner';
 import RemoteScannerPairing from '../components/RemoteScannerPairing';
 import { useAuth } from '../context/AuthContext';
@@ -17,6 +17,10 @@ export default function Checkout() {
   const { user } = useAuth();
   const [products, setProducts] = useState([]);
   const [cart, setCart] = useState([]);
+  // One idempotency key per sale: reused if the cashier presses Pay again
+  // after a timeout, so the server can't record the same sale twice.
+  // A different cart or payment method is a different sale and gets a new key.
+  const saleKeyRef = useRef(null);
   const [activeTab, setActiveTab] = useState('pos'); // 'pos' | 'history'
   const [productSearch, setProductSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -264,6 +268,10 @@ export default function Checkout() {
     return sum + (profitPerUnit * item.quantity);
   }, 0);
 
+  useEffect(() => {
+    saleKeyRef.current = null;
+  }, [cart, paymentMethod, customerName]);
+
   const handleCheckout = async () => {
     if (cart.length === 0) {
       toast.error('Cart is empty');
@@ -276,8 +284,10 @@ export default function Checkout() {
     }
 
     setProcessing(true);
+    if (!saleKeyRef.current) saleKeyRef.current = newSaleKey();
     try {
       const saleData = {
+        offlineSyncId: saleKeyRef.current,
         items: cart.map(item => ({
           productId: item._id,
           productName: item.productName,

@@ -2,14 +2,22 @@ import axios from "axios";
 import localforage from "localforage";
 import toast from "react-hot-toast";
 
-// Simple UUID v4 generator
+// UUID v4 (crypto-strength where the browser supports it)
 function generateUUID() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
     const r = Math.random() * 16 | 0;
     const v = c === 'x' ? r : (r & 0x3 | 0x8);
     return v.toString(16);
   });
 }
+
+// One key per sale, reused on every retry of that sale (online or offline).
+// The server records a sale once per key, so a retry after a lost response
+// or a repeated offline sync never records it twice.
+export const newSaleKey = () => generateUUID();
 
 // Configure localforage
 const offlineStore = localforage.createInstance({ name: "duka-offline" });
@@ -153,7 +161,8 @@ export const offlineData = {
       pending.push({
         ...operation,
         ownerId: currentUserId(),
-        id: generateUUID(),
+        // Keep the sale's own key so every replay is deduplicated by it
+        id: operation.data?.offlineSyncId || generateUUID(),
         timestamp: new Date().toISOString(),
       });
       await pendingStore.setItem("queue", pending);
@@ -197,8 +206,20 @@ export const offlineData = {
   },
 };
 
-// Sync pending operations when online
-export const syncPendingOperations = async () => {
+// Sync pending operations when online. Single-flight: the online event,
+// logout and other callers share one running sync, so the same queued sale is
+// never sent by two syncs at once.
+let syncInFlight = null;
+export const syncPendingOperations = () => {
+  if (!syncInFlight) {
+    syncInFlight = runSync().finally(() => {
+      syncInFlight = null;
+    });
+  }
+  return syncInFlight;
+};
+
+const runSync = async () => {
   const me = currentUserId();
   if (!me || !localStorage.getItem("duka_token")) return;
 
@@ -243,7 +264,7 @@ export const syncPendingOperations = async () => {
     try {
       const salesData = salesOps.map(op => ({
         ...op.data,
-        offlineSyncId: op.id || generateUUID(),
+        offlineSyncId: op.data?.offlineSyncId || op.id || generateUUID(),
       }));
       const response = await api.post('/sales/batch-sync', { sales: salesData });
       

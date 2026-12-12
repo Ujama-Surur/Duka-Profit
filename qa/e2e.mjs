@@ -419,6 +419,53 @@ let pC;
   check('LICENSE: dev seed route requires admin', seed.status === 401 || seed.status === 403 || seed.status === 404, brief(seed));
 }
 
+// ---------- Idempotent sales (retry after a lost response) ----------
+{
+  const stockOf = async (tok, id) => (await api('GET', '/products', { token: tok })).data.find(x => x._id === id)?.stock;
+  const mkProd = async (tok, name) => (await api('POST', '/products', { token: tok, body: { productName: name, costPrice: 500, sellingPrice: 1000, stock: 10, category: 'household' } })).data;
+  const pb = await mkProd(tokB, `QA Idem ${stamp}`);
+
+  const k1 = `sale-${stamp}-1`;
+  const s1 = await api('POST', '/sales', { token: tokB, body: { productId: pb._id, quantity: 2, offlineSyncId: k1 } });
+  const s2 = await api('POST', '/sales', { token: tokB, body: { productId: pb._id, quantity: 2, offlineSyncId: k1 } });
+  check('IDEMPOTENCY: POST /sales retried with same key returns the same sale', s1.status === 201 && s2.status === 200 && s1.data._id === s2.data._id, `${brief(s1)} | ${brief(s2)}`);
+  check('IDEMPOTENCY: retry does not take stock twice (10 -> 8)', (await stockOf(tokB, pb._id)) === 8);
+
+  const k2 = `sale-${stamp}-2`;
+  const par = await Promise.all([1, 2, 3].map(() => api('POST', '/sales', { token: tokB, body: { productId: pb._id, quantity: 1, offlineSyncId: k2 } })));
+  const ids = new Set(par.filter(r => r.status < 300).map(r => r.data._id));
+  check(`IDEMPOTENCY: 3 concurrent POST /sales with one key -> one sale (${par.map(r => r.status)})`, par.every(r => r.status < 300) && ids.size === 1, par.map(brief).join(' | '));
+  check('IDEMPOTENCY: concurrent retries take stock once (8 -> 7)', (await stockOf(tokB, pb._id)) === 7);
+
+  const k3 = `sale-${stamp}-3`;
+  const c1 = await api('POST', '/sales/checkout', { token: tokB, body: { items: [{ productId: pb._id, quantity: 2 }], offlineSyncId: k3 } });
+  const c2 = await api('POST', '/sales/checkout', { token: tokB, body: { items: [{ productId: pb._id, quantity: 2 }], offlineSyncId: k3 } });
+  check('IDEMPOTENCY: checkout retried with same key returns the same sale', c1.status === 201 && c2.status === 200 && c1.data._id === c2.data._id, `${brief(c1)} | ${brief(c2)}`);
+  check('IDEMPOTENCY: checkout retry does not take stock twice (7 -> 5)', (await stockOf(tokB, pb._id)) === 5);
+
+  const k4 = `sale-${stamp}-4`;
+  const cpar = await Promise.all([1, 2, 3].map(() => api('POST', '/sales/checkout', { token: tokB, body: { items: [{ productId: pb._id, quantity: 1 }], offlineSyncId: k4 } })));
+  const cids = new Set(cpar.filter(r => r.status < 300).map(r => r.data._id));
+  check(`IDEMPOTENCY: 3 concurrent checkouts with one key -> one sale (${cpar.map(r => r.status)})`, cpar.every(r => r.status < 300) && cids.size === 1, cpar.map(brief).join(' | '));
+  check('IDEMPOTENCY: concurrent checkouts take stock once (5 -> 4)', (await stockOf(tokB, pb._id)) === 4);
+
+  const tx = await api('GET', '/transactions', { token: tokB });
+  const txList = Array.isArray(tx.data) ? tx.data : (tx.data?.transactions || []);
+  const refs = txList.filter(t => t.source === 'sale').map(t => String(t.referenceId));
+  check('IDEMPOTENCY: one finance entry per sale (no duplicates)', tx.status !== 200 || refs.length === new Set(refs).size, brief(tx));
+
+  const noKey1 = await api('POST', '/sales', { token: tokB, body: { productId: pb._id, quantity: 1 } });
+  const noKey2 = await api('POST', '/sales', { token: tokB, body: { productId: pb._id, quantity: 1 } });
+  check('IDEMPOTENCY: sales without a key still record separately', noKey1.status === 201 && noKey2.status === 201 && noKey1.data._id !== noKey2.data._id);
+
+  const badKey = await api('POST', '/sales', { token: tokB, body: { productId: pb._id, quantity: 1, offlineSyncId: { $gt: '' } } });
+  check('IDEMPOTENCY: non-string key rejected (400)', badKey.status === 400, brief(badKey));
+
+  const pa = await mkProd(tokA, `QA Idem A ${stamp}`);
+  const other = await api('POST', '/sales', { token: tokA, body: { productId: pa._id, quantity: 1, offlineSyncId: k1 } });
+  check('ISOLATION: another shop reusing a key gets its own sale', other.status === 201 && other.data._id !== s1.data._id, brief(other));
+}
+
 console.log(results.join('\n'));
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`QA_EMAILS ${emailA} ${emailB}`);

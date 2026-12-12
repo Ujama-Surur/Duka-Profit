@@ -11,6 +11,25 @@ const router = express.Router();
 
 router.use(protect);
 
+// Idempotency: the client sends one key (offlineSyncId) per sale and reuses it
+// on every retry. A request whose response was lost (timeout on a slow
+// network) and is then retried must not record the sale or take stock twice.
+// The unique index { userId, offlineSyncId } settles two concurrent retries.
+const syncKeyRule = (field) =>
+  body(field).optional({ values: 'falsy' }).isString().trim().isLength({ max: 100 })
+    .withMessage('Invalid sale key');
+
+const cleanKey = (key) => (typeof key === 'string' && key.trim() ? key.trim() : undefined);
+
+async function findSingleSaleByKey(userId, key) {
+  const existing = await Sale.findOne({ userId, offlineSyncId: key })
+    .populate('productId', 'productName category costPrice sellingPrice')
+    .lean();
+  return existing ? { ...existing, product: existing.productId, alreadySynced: true } : null;
+}
+
+const isDuplicateKeyError = (err) => err && err.code === 11000 && err.keyPattern && err.keyPattern.offlineSyncId;
+
 // GET /api/sales
 router.get('/', [
   query('limit').optional().isInt({ min: 1, max: 200 }).toInt(),
@@ -99,12 +118,21 @@ router.get('/', [
 router.post('/', [
   body('productId').isMongoId().withMessage('Invalid product ID'),
   body('quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
+  syncKeyRule('offlineSyncId'),
   validate,
 ], async (req, res) => {
   let product = null;
+  let sale = null;
+  let recorded = false;
   const parsedQuantity = parseInt(req.body.quantity);
+  const saleKey = cleanKey(req.body.offlineSyncId);
   try {
     const { productId, paymentMethod = 'cash', customerName, customerPhone } = req.body;
+
+    if (saleKey) {
+      const existing = await findSingleSaleByKey(req.user._id, saleKey);
+      if (existing) return res.status(200).json(existing);
+    }
 
     if (!['cash', 'momo', 'card', 'bank', 'credit'].includes(paymentMethod)) {
       return res.status(400).json({ message: 'Invalid payment method.' });
@@ -133,7 +161,7 @@ router.post('/', [
     }
 
     // Create sale
-    const sale = await Sale.create({
+    sale = await Sale.create({
       userId: req.user._id,
       productId: product._id,
       quantity: parsedQuantity,
@@ -142,6 +170,7 @@ router.post('/', [
       paymentMethod,
       customerName: paymentMethod === 'credit' ? customerName : undefined,
       customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
+      offlineSyncId: saleKey,
       profit: 0,   // calculated in pre-save
       revenue: 0,  // calculated in pre-save
     });
@@ -162,6 +191,7 @@ router.post('/', [
       description: transactionDesc,
       date: sale.createdAt || new Date(),
     });
+    recorded = true;
 
     // Re-fetch with product populated
     const populated = await Sale.findById(sale._id)
@@ -174,10 +204,23 @@ router.post('/', [
       remainingStock: product.stock
     });
   } catch (err) {
+    // Sale, stock and finance entry are all saved; only the reply failed
+    if (recorded) {
+      return res.status(201).json({ ...sale.toObject(), remainingStock: product.stock });
+    }
     if (product) {
       await Product.findByIdAndUpdate(product._id, {
         $inc: { stock: parsedQuantity }
       }).catch(() => {});
+    }
+    // Stock was given back, so the sale must not stay recorded either
+    if (sale) {
+      await Sale.deleteOne({ _id: sale._id }).catch(() => {});
+    }
+    // A concurrent retry with the same key won the race: return its sale
+    if (saleKey && isDuplicateKeyError(err)) {
+      const existing = await findSingleSaleByKey(req.user._id, saleKey).catch(() => null);
+      if (existing) return res.status(200).json(existing);
     }
     console.error('Sale error:', err);
     res.status(500).json({ message: 'Failed to record sale.' });
@@ -190,11 +233,19 @@ router.post('/checkout', premiumOrAdmin, [
   body('items.*.productId').isMongoId().withMessage('Invalid product ID'),
   body('items.*.quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
   body('paymentMethod').optional().isIn(['cash', 'momo', 'card', 'bank', 'credit']).withMessage('Invalid payment method'),
+  syncKeyRule('offlineSyncId'),
   validate,
  ], async (req, res) => {
    const decrementedItems = [];
+   let sale = null;
+   const saleKey = cleanKey(req.body.offlineSyncId);
    try {
      const { items, paymentMethod = 'cash', customerName, customerPhone } = req.body;
+
+     if (saleKey) {
+       const existing = await Sale.findOne({ userId: req.user._id, offlineSyncId: saleKey });
+       if (existing) return res.status(200).json(existing);
+     }
 
      if (paymentMethod === 'credit' && (!customerName || !customerName.trim())) {
        return res.status(400).json({ message: 'Customer name is required for credit checkout.' });
@@ -262,11 +313,12 @@ router.post('/checkout', premiumOrAdmin, [
      });
 
      // Create sale record with all items
-     const sale = await Sale.create({
+     sale = await Sale.create({
        userId: req.user._id,
        items: saleItems,
        totalAmount,
        totalProfit,
+       offlineSyncId: saleKey,
        paymentMethod,
        customerName: paymentMethod === 'credit' ? customerName : undefined,
        customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
@@ -300,6 +352,15 @@ router.post('/checkout', premiumOrAdmin, [
           $inc: { stock: dec.quantity }
         }).catch(() => {});
       }
+    }
+    // Stock was given back, so the sale must not stay recorded either
+    if (sale) {
+      await Sale.deleteOne({ _id: sale._id }).catch(() => {});
+    }
+    // A concurrent retry with the same key won the race: return its sale
+    if (saleKey && isDuplicateKeyError(err)) {
+      const existing = await Sale.findOne({ userId: req.user._id, offlineSyncId: saleKey }).catch(() => null);
+      if (existing) return res.status(200).json(existing);
     }
     console.error('Checkout error:', err);
     res.status(500).json({ message: 'Failed to complete checkout.' });
@@ -389,6 +450,14 @@ router.post('/batch-sync', [
           });
         } catch (createErr) {
           await Product.findByIdAndUpdate(product._id, { $inc: { stock: qty } }).catch(() => {});
+          // Another sync of the same sale got there first: it is synced
+          if (offlineSyncId && isDuplicateKeyError(createErr)) {
+            const existing = await findSingleSaleByKey(req.user._id, offlineSyncId);
+            if (existing) {
+              results.push(existing);
+              continue;
+            }
+          }
           throw createErr;
         }
 

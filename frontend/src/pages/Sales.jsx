@@ -1,9 +1,9 @@
 import { escapeHtml } from '../utils/escapeHtml';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import api, { formatCurrency, formatDate, formatTime, offlineData } from '../utils/api';
+import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import styles from './Sales.module.css';
 import { ShoppingCart, Zap, Hash, Banknote, Coins, BarChart3, WifiOff, CheckCircle2, Printer, Utensils, Smartphone, Shirt, Home, Package, Search, SlidersHorizontal, X, Trash2 } from 'lucide-react';
@@ -16,6 +16,12 @@ export default function Sales() {
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({ productId: '', quantity: 1, paymentMethod: 'cash', customerName: '', customerPhone: '' });
+  // One idempotency key per sale, reused if the same sale is submitted again
+  // after a timeout; changing the sale (or recording it) starts a new one.
+  const saleKeyRef = useRef(null);
+  useEffect(() => {
+    saleKeyRef.current = null;
+  }, [form.productId, form.quantity, form.paymentMethod, form.customerName]);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
 
@@ -173,8 +179,10 @@ export default function Sales() {
     e.preventDefault();
     if (!validate()) return;
     setSaving(true);
+    if (!saleKeyRef.current) saleKeyRef.current = newSaleKey();
     try {
       const saleData = {
+        offlineSyncId: saleKeyRef.current,
         productId: form.productId,
         quantity: Number(form.quantity),
         paymentMethod: form.paymentMethod,
