@@ -10,7 +10,7 @@
     "build": "cd frontend && npm run build",
     "preview": "cd frontend && npm run preview",
     "electron": "electron .",
-    "dist": "electron-builder"
+    "dist": "node scripts/build-desktop.js"
   },
   "devDependencies": {
     "concurrently": "^8.2.0",
@@ -20,6 +20,7 @@
   "build": {
     "appId": "com.duka.profit",
     "productName": "Duka Profit",
+    "icon": "frontend/public/icon.png",
     "directories": {
       "output": "dist-electron"
     },
@@ -44,6 +45,6 @@
     "node-machine-id": "^1.1.12"
   },
   "dukaDesktop": {
-    "apiUrl": "http://localhost:5000"
+    "apiUrl": "https://dukaprofit.com"
   }
 }

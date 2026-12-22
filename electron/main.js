@@ -32,7 +32,8 @@ protocol.registerSchemesAsPrivileged([
 // compromised page can't point license checks at a fake server.
 function getApiBase() {
   let configured = process.env.DUKA_API_URL;
-  if (!configured) {
+  // Running from source uses the local server, never the live one
+  if (!configured && app.isPackaged) {
     try {
       configured = require('../package.json').dukaDesktop?.apiUrl;
     } catch {

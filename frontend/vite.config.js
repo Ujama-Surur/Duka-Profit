@@ -9,7 +9,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 const pwa = VitePWA({
   registerType: 'prompt',
   injectRegister: false, // registered from src/components/PwaManager.jsx
-  includeAssets: ['favicon-32x32.png', 'favicon-64x64.png', 'apple-touch-icon.png'],
+  includeAssets: ['favicon.svg', 'favicon-32x32.png', 'favicon-64x64.png', 'apple-touch-icon.png'],
   manifest: {
     id: './',
     name: 'Duka Profit',
@@ -22,7 +22,7 @@ const pwa = VitePWA({
     display_override: ['standalone', 'minimal-ui'],
     orientation: 'any',
     background_color: '#f7f8f7',
-    theme_color: '#059669',
+    theme_color: '#103B3A',
     categories: ['business', 'finance', 'productivity'],
     icons: [
       { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },

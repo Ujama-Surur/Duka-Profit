@@ -124,13 +124,12 @@ const userSchema = new mongoose.Schema({
 });
 
 // Hash password before save
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
+userSchema.pre('save', async function () {
+  if (!this.isModified('password')) return;
   this.password = await bcrypt.hash(this.password, 12);
   // Ends every existing session for this account. Back-dated 1s because JWT
   // iat has whole-second precision and the new token is issued right after.
   if (!this.isNew) this.passwordChangedAt = new Date(Date.now() - 1000);
-  next();
 });
 
 // Compare passwords

@@ -112,20 +112,18 @@ orderSchema.statics.generateOrderNumber = function(date = new Date()) {
 
 // Auto-generate order number. A random code (instead of count + 1) never
 // repeats after an order is deleted and cannot race with a parallel create.
-orderSchema.pre('validate', function(next) {
+orderSchema.pre('validate', function() {
   if (this.isNew && !this.orderNumber) {
     this.orderNumber = this.constructor.generateOrderNumber();
   }
-  next();
 });
 
 // Calculate totals before save
-orderSchema.pre('save', function(next) {
+orderSchema.pre('save', function() {
   if (this.items && this.items.length > 0) {
     this.totalBuyingCost = this.items.reduce((sum, item) => sum + (item.buyingPrice * item.quantity), 0);
     this.totalSellingValue = this.items.reduce((sum, item) => sum + (item.sellingPrice * item.quantity), 0);
   }
-  next();
 });
 
 module.exports = mongoose.model('Order', orderSchema);

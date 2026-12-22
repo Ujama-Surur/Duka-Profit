@@ -245,7 +245,7 @@ export default function RemoteScanner() {
     <div
       style={{
         minHeight: "100vh",
-        background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
+        background: "linear-gradient(160deg, #103B3A 0%, var(--ink-900) 100%)",
         padding: "20px",
         fontFamily: "system-ui, -apple-system, sans-serif",
       }}
@@ -357,7 +357,7 @@ export default function RemoteScanner() {
                 padding: "8px 16px",
                 borderRadius: "6px",
                 border: "none",
-                background: "#667eea",
+                background: "var(--brand-700)",
                 color: "white",
                 fontSize: "12px",
                 fontWeight: 600,
@@ -416,7 +416,7 @@ export default function RemoteScanner() {
                 padding: "16px",
                 borderRadius: "12px",
                 border: "none",
-                background: connected ? "#667eea" : "#ccc",
+                background: connected ? "var(--brand-700)" : "#ccc",
                 color: "white",
                 fontSize: "18px",
                 fontWeight: 700,
@@ -453,7 +453,7 @@ export default function RemoteScanner() {
               padding: "16px",
               background: "#f8f9fa",
               borderRadius: "12px",
-              border: "2px solid #667eea",
+              border: "2px solid var(--brand-700)",
             }}
           >
             <p
@@ -487,10 +487,10 @@ export default function RemoteScanner() {
           style={{
             marginTop: "24px",
             padding: "16px",
-            background: "#e7f3ff",
+            background: "var(--brand-50)",
             borderRadius: "12px",
             fontSize: "14px",
-            color: "#0066cc",
+            color: "var(--brand-800)",
           }}
         >
           <p style={{ margin: "0 0 8px 0", fontWeight: 700 }}>How to use:</p>

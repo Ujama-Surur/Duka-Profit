@@ -213,7 +213,7 @@ router.patch('/:id/pay', [
     const transaction = await Transaction.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id, type: 'debit_waiting' },
       [{ $set: { type: 'income', description: { $concat: ['[PAID] ', { $ifNull: ['$description', ''] }] } } }],
-      { new: true }
+      { new: true, updatePipeline: true }
     );
     if (!transaction) {
       const exists = await Transaction.exists({ _id: req.params.id, userId: req.user._id });

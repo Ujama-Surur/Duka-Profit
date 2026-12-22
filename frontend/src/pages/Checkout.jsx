@@ -9,7 +9,7 @@ import BarcodeScanner from '../components/BarcodeScanner';
 import RemoteScannerPairing from '../components/RemoteScannerPairing';
 import { useAuth } from '../context/AuthContext';
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import { ShoppingCart, Camera, Smartphone, Trash2, BarChart3, Receipt, X, Printer, Download, WifiOff, Utensils, Home, Package, Shirt, Banknote, CreditCard, Wifi, AlertTriangle, Check, Building, User, Search, Plus, Minus } from 'lucide-react';
 
 const PAYMENT_METHODS = ['cash', 'momo', 'card', 'bank', 'credit'];
@@ -407,7 +407,7 @@ export default function Checkout() {
     
     // Shop name/logo placeholder
     doc.setFontSize(20);
-    doc.setTextColor(0, 102, 204);
+    doc.setTextColor(16, 59, 58);
     doc.text(user?.storeName || 'Duka Profit', 105, 20, { align: 'center' });
     
     // Receipt header
@@ -438,12 +438,12 @@ export default function Checkout() {
       formatCurrency(item.subtotal),
     ]);
     
-    doc.autoTable({
+    autoTable(doc, {
       startY: 50,
       head: [['Item', 'Qty', 'Price', 'Subtotal']],
       body: tableData,
       theme: 'plain',
-      headStyles: { fillColor: [0, 102, 204] },
+      headStyles: { fillColor: [16, 59, 58], textColor: 255 },
     });
     
     // Total
@@ -488,13 +488,13 @@ export default function Checkout() {
           <title>Receipt #${sale._id}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 20px; max-width: 400px; margin: 0 auto; }
-            h1 { text-align: center; color: #06C; margin-bottom: 5px; }
+            h1 { text-align: center; color: #103B3A; margin-bottom: 5px; }
             .receipt-header { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .receipt-id { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .date { text-align: center; color: #666; font-size: 12px; margin-bottom: 20px; }
             table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
             th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
-            th { background: #06C; color: white; }
+            th { background: #103B3A; color: white; }
             .total { text-align: right; font-size: 18px; font-weight: bold; margin-top: 20px; }
             .payment { text-align: right; color: #666; margin-top: 5px; text-transform: uppercase; }
             .thank-you { text-align: center; color: #666; margin-top: 30px; }
@@ -1224,7 +1224,7 @@ export default function Checkout() {
 
             <div ref={receiptRef} style={{ padding: '20px', background: 'white', borderRadius: '8px', marginBottom: '24px' }}>
               <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-                <h3 style={{ fontSize: '24px', color: '#06C', marginBottom: '8px' }}>{user?.storeName || 'Duka Profit'}</h3>
+                <h3 style={{ fontSize: '24px', color: '#103B3A', marginBottom: '8px' }}>{user?.storeName || 'Duka Profit'}</h3>
                 {user?.receiptHeader && <p style={{ fontSize: '12px', color: '#666', marginBottom: '8px' }}>{user.receiptHeader}</p>}
                 <p style={{ fontSize: '12px', color: '#666' }}>Receipt #{showReceipt._id}</p>
                 <p style={{ fontSize: '12px', color: '#666' }}>
@@ -1234,11 +1234,11 @@ export default function Checkout() {
 
               <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '20px' }}>
                 <thead>
-                  <tr style={{ background: '#06C', color: 'white' }}>
-                    <th style={{ padding: '8px', textAlign: 'left' }}>Item</th>
-                    <th style={{ padding: '8px', textAlign: 'center' }}>Qty</th>
-                    <th style={{ padding: '8px', textAlign: 'right' }}>Price</th>
-                    <th style={{ padding: '8px', textAlign: 'right' }}>Subtotal</th>
+                  <tr style={{ background: '#103B3A', color: 'white' }}>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'left' }}>Item</th>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'center' }}>Qty</th>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'right' }}>Price</th>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'right' }}>Subtotal</th>
                   </tr>
                 </thead>
                 <tbody>

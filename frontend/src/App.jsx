@@ -36,6 +36,8 @@ const InventoryOrders = lazy(() => import("./pages/InventoryOrders"));
 const CategoriesUnits = lazy(() => import("./pages/CategoriesUnits"));
 const Stock = lazy(() => import("./pages/Stock"));
 const Finance = lazy(() => import("./pages/Finance"));
+const Privacy = lazy(() => import("./pages/Legal").then((m) => ({ default: m.Privacy })));
+const Terms = lazy(() => import("./pages/Legal").then((m) => ({ default: m.Terms })));
 const Pricing = lazy(() => import("./pages/Pricing"));
 const Subscription = lazy(() => import("./pages/Subscription"));
 const MyPayments = lazy(() => import("./pages/MyPayments"));
@@ -175,6 +177,8 @@ export default function App() {
             <Routes>
               <Route path="/landing" element={<Landing />} />
               <Route path="/pricing" element={<Pricing />} />
+              <Route path="/privacy" element={<Privacy />} />
+              <Route path="/terms" element={<Terms />} />
               <Route
                 path="/login"
                 element={

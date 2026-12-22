@@ -130,7 +130,7 @@ saleSchema.pre('aggregate', function () {
 });
 
 // Pre-save: auto-calculate profit and revenue for single-item sales
-saleSchema.pre('save', function (next) {
+saleSchema.pre('save', function () {
   if (this.items && this.items.length > 0) {
     // Multi-item checkout - totals already calculated
     if (!this.profit) this.profit = this.totalProfit || 0;
@@ -140,7 +140,6 @@ saleSchema.pre('save', function (next) {
     this.profit = (this.sellingPriceSnapshot - this.costPriceSnapshot) * this.quantity;
     this.revenue = this.sellingPriceSnapshot * this.quantity;
   }
-  next();
 });
 
 module.exports = mongoose.model('Sale', saleSchema);

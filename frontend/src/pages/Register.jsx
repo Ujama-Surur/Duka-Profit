@@ -246,6 +246,11 @@ export default function Register() {
               `✨ ${t("signUp")}`
             )}
           </button>
+          <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center", margin: 0 }}>
+            By creating an account, you agree to the{" "}
+            <Link to="/terms" className={styles.authLink}>Terms</Link> and{" "}
+            <Link to="/privacy" className={styles.authLink}>Privacy Policy</Link>.
+          </p>
         </form>
 
         <div className={styles.authFooter}>

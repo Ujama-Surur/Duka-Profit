@@ -20,7 +20,7 @@ const plans = [
       'Barcode scanner & mobile pairing',
       'Real-time gross profit & margin reports',
       'Daily/Monthly financial analytics',
-      'Excel & PDF report exports',
+      'PDF & CSV report exports',
     ],
   },
   {
@@ -37,7 +37,6 @@ const plans = [
       'All Monthly Pro features included',
       'Save 3,000 RWF (20% discount)',
       '3 months uninterrupted access',
-      'Advanced financial analytics',
       'Priority customer support',
     ],
   },
@@ -48,15 +47,14 @@ const plans = [
     price: 35000,
     currency: 'RWF',
     durationDays: 365,
-    description: 'Full year of unlimited Duka Profit features with maximum savings and cloud sync.',
+    description: 'Full year of unlimited Duka Profit features at the lowest price per month.',
     popular: false,
     badge: 'Best Value (40% OFF)',
     features: [
-      'All Pro & Advanced features for 1 full year',
-      'Best Value: Save over 40% annually',
-      'Automatic cloud backup protection',
-      'Multi-user cashier permissions',
-      'Dedicated WhatsApp VIP support',
+      'All Monthly Pro features for 1 full year',
+      'Save over 40% compared with paying monthly',
+      '12 months uninterrupted access',
+      'Priority customer support',
     ],
   },
 ];
@@ -83,7 +81,10 @@ const setting = (name) => {
 };
 
 const getPaymentInstructions = () => {
-  const momoCode = setting('MOMO_PAY_CODE');
+  // A merchant Pay Code, or a personal MoMo number (they are dialled differently).
+  // The Pay Code wins if both are set.
+  const momoPhone = process.env.MOMO_PAY_CODE?.trim() ? '' : (process.env.MOMO_PHONE || '').trim();
+  const momoCode = momoPhone ? '' : setting('MOMO_PAY_CODE');
   const airtelPhone = setting('AIRTEL_MONEY_PHONE');
   return {
     currency: 'RWF',
@@ -94,6 +95,14 @@ const getPaymentInstructions = () => {
           code: momoCode,
           accountName: setting('MOMO_RECIPIENT_NAME') || 'DUKA PROFIT',
           ussdGuide: '*182*8*1*CODE*AMOUNT#',
+        }
+      : momoPhone
+      ? {
+          network: 'MTN Mobile Money',
+          codeType: 'MoMo Number',
+          phone: momoPhone,
+          accountName: setting('MOMO_RECIPIENT_NAME') || 'DUKA PROFIT',
+          ussdGuide: '*182*1*1*PHONE*AMOUNT#',
         }
       : null,
     airtel: airtelPhone
@@ -111,7 +120,7 @@ const getPaymentInstructions = () => {
 if (process.env.NODE_ENV === 'production') {
   const { momo, airtel } = getPaymentInstructions();
   if (!momo && !airtel) {
-    console.warn('Manual payments are disabled: set MOMO_PAY_CODE and/or AIRTEL_MONEY_PHONE in backend/.env.');
+    console.warn('Manual payments are disabled: set MOMO_PAY_CODE or MOMO_PHONE, and/or AIRTEL_MONEY_PHONE, in backend/.env.');
   }
 }
 

@@ -202,7 +202,7 @@ const LayoutEnhanced = () => {
       >
         <NavLink to="/dashboard" className={styles.brand} aria-label="Duka Profit home">
           <span className={styles.brandMark}>
-            <Logo size="small" />
+            <Logo size="small" tone="dark" showText={false} />
           </span>
           {!collapsed || drawerOpen ? (
             <span>

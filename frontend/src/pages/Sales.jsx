@@ -319,13 +319,13 @@ export default function Sales() {
           <title>Receipt #${escapeHtml(sale._id)}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 20px; max-width: 400px; margin: 0 auto; }
-            h1 { text-align: center; color: #06C; margin-bottom: 5px; }
+            h1 { text-align: center; color: #103B3A; margin-bottom: 5px; }
             .receipt-header { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .receipt-id { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .date { text-align: center; color: #666; font-size: 12px; margin-bottom: 20px; }
             table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
             th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
-            th { background: #06C; color: white; }
+            th { background: #103B3A; color: white; }
             .total { text-align: right; font-size: 18px; font-weight: bold; margin-top: 20px; }
             .payment { text-align: right; color: #666; margin-top: 5px; text-transform: uppercase; }
             .thank-you { text-align: center; color: #666; margin-top: 30px; }

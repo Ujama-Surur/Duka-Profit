@@ -42,7 +42,7 @@ If you are using Hostinger **Business Web Hosting** or **Cloud Hosting**:
 1. Log into your **Hostinger hPanel**.
 2. Go to **Websites** -> **Create or migrate a website** -> Select **Node.js Web App**.
 3. Choose your domain name (e.g., `dukaprofit.com`).
-4. Select the **Node.js Version** (v18 or v20 are recommended).
+4. Select the **Node.js Version** (v22 or newer; the database library needs at least v20.19).
 5. Specify the **Document Root** and **Startup File** path:
    - **Startup File**: `backend/server.js` (The main entry point of the backend).
 
@@ -74,7 +74,7 @@ In your Hostinger hPanel Node.js configuration tab, add the following Environmen
 - `SERVER_URL` = `https://yourdomain.com` (phones pair to this as barcode scanners)
 - `TRUST_PROXY` = `1` (**required**: Hostinger proxies every request; without it all shops share one login rate limit)
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `FROM_EMAIL` (**required** for password-reset and payment emails)
-- `MOMO_PAY_CODE`, `MOMO_RECIPIENT_NAME`, `AIRTEL_MONEY_PHONE`, `AIRTEL_RECIPIENT_NAME` (**required** to accept Mobile Money; a network left empty is hidden from customers)
+- `MOMO_PAY_CODE` (or `MOMO_PHONE` for a normal MoMo number), `MOMO_RECIPIENT_NAME`, `AIRTEL_MONEY_PHONE`, `AIRTEL_RECIPIENT_NAME` (**required** to accept Mobile Money; a network left empty is hidden from customers)
 
 ### 5. Install Dependencies and Run
 1. Go back to the Node.js dashboard in hPanel and click **Run npm install** to install backend dependencies.
@@ -95,10 +95,10 @@ sudo apt update && sudo apt upgrade -y
 ```
 
 ### 2. Install Node.js, Git, and Nginx
-Install Node.js (v18 LTS) and Nginx:
+Install Node.js (v22) and Nginx:
 ```bash
 # Install Node.js LTS
-curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
 # Install Git and Nginx
@@ -142,7 +142,7 @@ sudo systemctl enable mongodb
    SMTP_PASS=
    FROM_EMAIL=no-reply@yourdomain.com
    # REQUIRED to accept manual Mobile Money payments: your real receiving accounts
-   MOMO_PAY_CODE=
+   MOMO_PAY_CODE=        # merchant code, or use MOMO_PHONE=+2507... instead
    MOMO_RECIPIENT_NAME=
    AIRTEL_MONEY_PHONE=
    AIRTEL_RECIPIENT_NAME=
@@ -191,6 +191,30 @@ sudo apt install certbot python3-certbot-nginx -y
 sudo certbot --nginx -d yourdomain.com -d www.yourdomain.com
 ```
 Follow the interactive prompts. Certbot will automatically inject SSL keys and update your `/etc/nginx/sites-available/duka-profit` to enforce HTTPS.
+
+---
+
+## 💾 Daily Backups
+
+MongoDB Atlas's free tier has **no automatic backups**, so schedule this before
+real shops start using the app. The script needs no extra tools.
+
+1. Add to `backend/.env`: `BACKUP_DIR=/var/backups/duka-profit` and `BACKUP_KEEP=14`.
+2. Test it: `cd /var/www/duka-profit/backend && node scripts/backup.js`
+3. Run it every night at 02:00 (`crontab -e` on a VPS, **Cron Jobs** in hPanel):
+   ```
+   0 2 * * * cd /var/www/duka-profit/backend && node scripts/backup.js >> /var/log/duka-backup.log 2>&1
+   ```
+4. Copy the backup folder to **another machine or cloud storage**. A backup on the
+   same server is lost with the server. The files contain customer data, so keep
+   them private.
+
+**Restore** into a new, empty database. The script refuses one that has data:
+```bash
+RESTORE_MONGODB_URI="mongodb+srv://.../duka-profit-restored" node scripts/restore.js /var/backups/duka-profit/<folder>
+```
+Check the result, then point `MONGODB_URI` at it. Practise this once before
+launch and again every few months.
 
 ---
 

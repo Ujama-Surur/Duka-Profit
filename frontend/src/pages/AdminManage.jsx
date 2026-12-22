@@ -196,7 +196,7 @@ const AdminManage = () => {
             onClick={() => fetchData(pagination.current - 1)}
             style={{
               padding: '8px 16px',
-              background: pagination.hasPrev ? '#3b82f6' : '#ccc',
+              background: pagination.hasPrev ? 'var(--brand-700)' : '#ccc',
               color: 'white',
               border: 'none',
               borderRadius: '4px',
@@ -213,7 +213,7 @@ const AdminManage = () => {
             onClick={() => fetchData(pagination.current + 1)}
             style={{
               padding: '8px 16px',
-              background: pagination.hasNext ? '#3b82f6' : '#ccc',
+              background: pagination.hasNext ? 'var(--brand-700)' : '#ccc',
               color: 'white',
               border: 'none',
               borderRadius: '4px',
@@ -240,7 +240,7 @@ const AdminManage = () => {
         borderRadius: '8px',
         boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
       }}>
-        <h3 style={{ margin: '0 0 10px 0', color: '#3b82f6' }}>
+        <h3 style={{ margin: '0 0 10px 0', color: 'var(--brand-700)' }}>
           {t('admin.userStats')}
         </h3>
         <div style={{ display: 'grid', gap: '10px' }}>
@@ -254,7 +254,7 @@ const AdminManage = () => {
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span>{t('admin.newThisMonth')}:</span>
-            <strong style={{ color: '#3b82f6' }}>{stats.users?.newThisMonth || 0}</strong>
+            <strong style={{ color: 'var(--brand-700)' }}>{stats.users?.newThisMonth || 0}</strong>
           </div>
         </div>
       </div>
@@ -264,7 +264,7 @@ const AdminManage = () => {
   return (
     <div style={{ padding: '20px', fontFamily: 'Arial, sans-serif' }}>
       <div style={{
-        background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+        background: '#103B3A',
         color: 'white',
         padding: '20px',
         borderRadius: '8px',
@@ -290,9 +290,9 @@ const AdminManage = () => {
               onClick={() => setActiveTab(tab)}
               style={{
                 padding: '10px 20px',
-                background: activeTab === tab ? '#3b82f6' : 'transparent',
-                color: activeTab === tab ? 'white' : '#3b82f6',
-                border: activeTab === tab ? 'none' : '1px solid #3b82f6',
+                background: activeTab === tab ? 'var(--brand-700)' : 'transparent',
+                color: activeTab === tab ? 'white' : 'var(--brand-700)',
+                border: activeTab === tab ? 'none' : '1px solid var(--brand-700)',
                 borderRadius: '4px',
                 cursor: 'pointer',
                 fontSize: '14px',

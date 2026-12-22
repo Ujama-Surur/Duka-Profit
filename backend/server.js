@@ -411,6 +411,12 @@ if (process.env.NODE_ENV !== "test") {
         console.warn("Demo license seed notice:", licErr.message);
       }
 
+      try {
+        await require("./models/SubscriptionPlan").removeUnkeptPromises();
+      } catch (planErr) {
+        console.warn("Plan text update notice:", planErr.message);
+      }
+
       // Ensure Product index migration for sparse barcode
       try {
         const Product = require("./models/Product");
