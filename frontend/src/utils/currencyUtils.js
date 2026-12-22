@@ -20,6 +20,22 @@ export const ROUNDING_OPTIONS = [
 ];
 
 /**
+ * Format an amount in a foreign currency: 2 decimals for USD, EUR and GBP,
+ * whole units otherwise. Amounts too small for that keep 2 significant
+ * digits, so a real price never reads as 0.00.
+ */
+export function formatForeign(amount, currency) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return '—';
+  const decimals = ['USD', 'EUR', 'GBP'].includes(currency) ? 2 : 0;
+  const tooSmall = num > 0 && num < 10 ** -decimals;
+  const text = num.toLocaleString('en-US', tooSmall
+    ? { maximumSignificantDigits: 2 }
+    : { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return `${text} ${currency}`;
+}
+
+/**
  * Client-side rounding utility matching backend logic
  */
 export function roundPrice(amount, roundingRule = 'none') {
@@ -47,6 +63,26 @@ export function roundPrice(amount, roundingRule = 'none') {
   }
 }
 
+
+// Selling prices round UP to the rounding step. Rounding to the nearest step
+// could put a suggestion below cost (1,495 -> 1,000 with the 1,000 rule).
+export function roundPriceUp(amount, roundingRule = 'none') {
+  const num = Number(amount);
+  if (isNaN(num)) return 0;
+  const rule = String(roundingRule).toLowerCase();
+  const step = ['1', '5', '10', '50', '100', '500', '1000'].includes(rule) ? Number(rule) : 0.01;
+  // The small epsilon keeps exact multiples (e.g. 1500.0000001) from jumping a step
+  const rounded = Math.ceil(num / step - 1e-9) * step;
+  return step < 1 ? Math.round(rounded * 100) / 100 : rounded;
+}
+
+// A margin of 0 is a real choice; only a missing margin falls back to 15%
+export function marginOrDefault(value, fallback = 15) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /**
  * Preview replacement cost calculation
  */
@@ -62,7 +98,7 @@ export function calculateReplacementCost(baseCost, rate, roundingRule = 'none') 
  */
 export function calculateSuggestedSellingPrice(replacementCost, targetMarginPercent = 15, roundingRule = 'none') {
   const rep = parseFloat(replacementCost || 0);
-  const margin = parseFloat(targetMarginPercent || 15);
+  const margin = marginOrDefault(targetMarginPercent);
   if (rep <= 0) return 0;
-  return roundPrice(rep * (1 + margin / 100), roundingRule);
+  return roundPriceUp(rep * (1 + margin / 100), roundingRule);
 }

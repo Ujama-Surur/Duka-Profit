@@ -1,4 +1,5 @@
 import { useState } from "react";
+import AuthShowcase from '../components/AuthShowcase';
 import toast from "react-hot-toast";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router-dom";
@@ -151,7 +152,7 @@ export default function Register() {
   return (
     <div className={styles.authPage}>
       <div className={styles.authCard}>
-        <Logo size="large" />
+        <Logo size="medium" />
 
         <div className={styles.authHeader}>
           <h1>{t("createAccount")}</h1>
@@ -245,6 +246,11 @@ export default function Register() {
               `✨ ${t("signUp")}`
             )}
           </button>
+          <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center", margin: 0 }}>
+            By creating an account, you agree to the{" "}
+            <Link to="/terms" className={styles.authLink}>Terms</Link> and{" "}
+            <Link to="/privacy" className={styles.authLink}>Privacy Policy</Link>.
+          </p>
         </form>
 
         <div className={styles.authFooter}>
@@ -257,16 +263,7 @@ export default function Register() {
         </div>
       </div>
 
-      <div className={styles.authDecor}>
-        <div className={styles.decorCard}>
-          <div style={{ fontSize: 48, marginBottom: 12 }}>🏪</div>
-          <div className={styles.decorAmount} style={{ fontSize: 28 }}>
-            Track. Grow.
-          </div>
-          <div className={styles.decorLabel}>Know your profits every day</div>
-        </div>
-        <div className={styles.decorBg}></div>
-      </div>
+      <AuthShowcase headline="Start tracking real profit in minutes." />
     </div>
   );
 }

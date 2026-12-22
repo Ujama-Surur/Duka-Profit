@@ -5,6 +5,9 @@ import toast from 'react-hot-toast';
 import api from '../utils/api';
 import { Bell, AlertTriangle, Zap, Package, Clock, Ban, Megaphone, PartyPopper } from 'lucide-react';
 
+// Alert messages already shown as a toast during this session
+const shownAlertToasts = new Set();
+
 const NotificationsSimple = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -30,6 +33,9 @@ const NotificationsSimple = () => {
       // Show toast notifications for critical alerts
       if (data.alerts) {
         data.alerts.forEach(alert => {
+          // Toast each distinct alert once per session, not on every poll
+          if (shownAlertToasts.has(alert.message)) return;
+          shownAlertToasts.add(alert.message);
           if (alert.severity === 'critical') {
             toast.error(alert.message, {
               duration: 5000,
@@ -74,7 +80,10 @@ const NotificationsSimple = () => {
   return (
     <>
       <div style={{ position: 'relative', display: 'inline-block' }}>
-        <div 
+        <button
+          type="button"
+          aria-label={`Notifications${alerts.length ? ` (${alerts.length})` : ""}`}
+          aria-expanded={showDetails}
           style={{
             position: 'relative',
             cursor: 'pointer',
@@ -112,7 +121,7 @@ const NotificationsSimple = () => {
               {alerts.length}
             </span>
           )}
-        </div>
+        </button>
       </div>
 
       {showDetails && (

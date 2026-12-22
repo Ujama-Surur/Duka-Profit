@@ -1,7 +1,12 @@
 import { Html5Qrcode } from "html5-qrcode";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+// The camera decodes about 10 frames a second, so one barcode held in view is
+// read many times. Send it once, then ignore the same code for this long.
+const SAME_CODE_COOLDOWN_MS = 1500;
 import toast from "react-hot-toast";
 import { io } from "socket.io-client";
+import { getSocketUrl } from "../utils/socketUrl";
 import { Smartphone, CameraOff, CheckCircle2, XCircle, Clock } from "lucide-react";
 
 const SCANNER_ID = "remote-scanner";
@@ -13,8 +18,22 @@ export default function RemoteScanner() {
   const [connecting, setConnecting] = useState(true);
   const [deviceId, setDeviceId] = useState("");
   const [deviceName, setDeviceName] = useState("");
-  const [userId, setUserId] = useState("");
+  const [pairingToken, setPairingToken] = useState("");
   const [socket, setSocket] = useState(null);
+  const lastSentRef = useRef({ code: null, at: 0 });
+
+  // Release the camera when leaving the page
+  useEffect(() => {
+    return () => {
+      if (!scannerRef) return;
+      try {
+        const stopping = scannerRef.stop();
+        if (stopping && stopping.catch) stopping.catch(() => {});
+      } catch {
+        // not scanning
+      }
+    };
+  }, [scannerRef]);
   const [lastBarcode, setLastBarcode] = useState("");
   const [scanCount, setScanCount] = useState(0);
   const [connectionError, setConnectionError] = useState("");
@@ -33,8 +52,9 @@ export default function RemoteScanner() {
     if (data) {
       try {
         const parsed = JSON.parse(decodeURIComponent(data));
-        if (parsed.userId) {
-          setUserId(parsed.userId);
+        // The QR code carries a short-lived signed pairing token
+        if (parsed.token) {
+          setPairingToken(parsed.token);
         }
       } catch (e) {
         console.error("Error parsing scanner pairing data:", e);
@@ -45,16 +65,11 @@ export default function RemoteScanner() {
   useEffect(() => {
     if (!deviceId) return;
 
-    // Determine socket server URL
-    // In Electron/Browser, use the same server as the REST API
-    const getSocketUrl = () => {
-      if (import.meta.env.PROD) {
-        return import.meta.env.VITE_API_URL || window.location.origin;
-      }
-      // In dev, the frontend dev server proxies /api to the backend
-      // but socket.io needs the actual backend URL
-      return import.meta.env.VITE_SOCKET_URL || window.location.origin;
-    };
+    if (!pairingToken) {
+      setConnecting(false);
+      setConnectionError("Missing pairing code. Scan the QR code shown on the shop computer again.");
+      return;
+    }
 
     const serverUrl = getSocketUrl();
     setConnecting(true);
@@ -71,7 +86,7 @@ export default function RemoteScanner() {
         deviceId,
         deviceName,
         type: "scanner",
-        userId,
+        pairingToken,
       },
     });
 
@@ -122,7 +137,7 @@ export default function RemoteScanner() {
     return () => {
       newSocket.disconnect();
     };
-  }, [deviceId, userId]);
+  }, [deviceId, pairingToken]);
 
   const startScanner = async () => {
     if (!connected) {
@@ -143,6 +158,13 @@ export default function RemoteScanner() {
         { facingMode: "environment" },
         { fps: 10, qrbox: { width: 250, height: 250 } },
         (decodedText) => {
+          // Same code still in front of the camera: already sent
+          const now = Date.now();
+          if (lastSentRef.current.code === decodedText && now - lastSentRef.current.at < SAME_CODE_COOLDOWN_MS) {
+            return;
+          }
+          lastSentRef.current = { code: decodedText, at: now };
+
           // Barcode detected
           setLastBarcode(decodedText);
           setScanCount((prev) => prev + 1);
@@ -223,7 +245,7 @@ export default function RemoteScanner() {
     <div
       style={{
         minHeight: "100vh",
-        background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
+        background: "linear-gradient(160deg, #103B3A 0%, var(--ink-900) 100%)",
         padding: "20px",
         fontFamily: "system-ui, -apple-system, sans-serif",
       }}
@@ -335,7 +357,7 @@ export default function RemoteScanner() {
                 padding: "8px 16px",
                 borderRadius: "6px",
                 border: "none",
-                background: "#667eea",
+                background: "var(--brand-700)",
                 color: "white",
                 fontSize: "12px",
                 fontWeight: 600,
@@ -394,7 +416,7 @@ export default function RemoteScanner() {
                 padding: "16px",
                 borderRadius: "12px",
                 border: "none",
-                background: connected ? "#667eea" : "#ccc",
+                background: connected ? "var(--brand-700)" : "#ccc",
                 color: "white",
                 fontSize: "18px",
                 fontWeight: 700,
@@ -431,7 +453,7 @@ export default function RemoteScanner() {
               padding: "16px",
               background: "#f8f9fa",
               borderRadius: "12px",
-              border: "2px solid #667eea",
+              border: "2px solid var(--brand-700)",
             }}
           >
             <p
@@ -465,10 +487,10 @@ export default function RemoteScanner() {
           style={{
             marginTop: "24px",
             padding: "16px",
-            background: "#e7f3ff",
+            background: "var(--brand-50)",
             borderRadius: "12px",
             fontSize: "14px",
-            color: "#0066cc",
+            color: "var(--brand-800)",
           }}
         >
           <p style={{ margin: "0 0 8px 0", fontWeight: 700 }}>How to use:</p>

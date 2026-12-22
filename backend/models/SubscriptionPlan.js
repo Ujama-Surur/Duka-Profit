@@ -117,7 +117,7 @@ subscriptionPlanSchema.statics.seedDefaultPlans = async function () {
         'Barcode scanner & wireless mobile phone pairing',
         'Real-time gross profit & margin reports',
         'Expense tracking & cash flow ledger',
-        'Excel & PDF report exports',
+        'PDF & CSV report exports',
       ],
       isActive: true,
       popular: true,
@@ -147,7 +147,6 @@ subscriptionPlanSchema.statics.seedDefaultPlans = async function () {
         'All Monthly Pro features included',
         'Save 3,000 RWF (20% discount)',
         '3 months uninterrupted access',
-        'Advanced monthly financial analytics',
         'Priority customer support',
       ],
       isActive: true,
@@ -157,7 +156,7 @@ subscriptionPlanSchema.statics.seedDefaultPlans = async function () {
     {
       name: 'Annual VIP',
       slug: 'yearly',
-      description: 'Full year of unlimited Duka Profit features with maximum savings and cloud sync.',
+      description: 'Full year of unlimited Duka Profit features at the lowest price per month.',
       price: 35000,
       currency: 'RWF',
       durationDays: 365,
@@ -173,15 +172,12 @@ subscriptionPlanSchema.statics.seedDefaultPlans = async function () {
         'FINANCE',
         'EXPORT',
         'ADVANCED_REPORTS',
-        'CLOUD_BACKUP',
-        'MULTI_USER',
       ],
       featureLabels: [
-        'All Pro & Advanced features for 1 full year',
-        'Best Value: Save over 40% annually',
-        'Automatic cloud backup protection',
-        'Multi-user cashier permissions',
-        'Dedicated WhatsApp VIP support',
+        'All Monthly Pro features for 1 full year',
+        'Save over 40% compared with paying monthly',
+        '12 months uninterrupted access',
+        'Priority customer support',
       ],
       isActive: true,
       popular: false,
@@ -196,6 +192,33 @@ subscriptionPlanSchema.statics.seedDefaultPlans = async function () {
       { upsert: true, new: true }
     );
   }
+};
+
+// Plans already saved in a database keep their old text (seeding only inserts),
+// so take out promises the app does not deliver. Safe to run at every start:
+// only these exact lines are touched, never prices or an admin's own wording.
+subscriptionPlanSchema.statics.removeUnkeptPromises = async function () {
+  await this.updateMany({}, {
+    $pull: {
+      features: { $in: ['CLOUD_BACKUP', 'MULTI_USER'] },
+      featureLabels: {
+        $in: [
+          'Automatic cloud backup protection',
+          'Multi-user cashier permissions',
+          'Dedicated WhatsApp VIP support',
+          'Advanced monthly financial analytics',
+        ],
+      },
+    },
+  });
+  await this.updateMany(
+    { featureLabels: 'Excel & PDF report exports' },
+    { $set: { 'featureLabels.$': 'PDF & CSV report exports' } }
+  );
+  await this.updateMany(
+    { description: 'Full year of unlimited Duka Profit features with maximum savings and cloud sync.' },
+    { $set: { description: 'Full year of unlimited Duka Profit features at the lowest price per month.' } }
+  );
 };
 
 module.exports = mongoose.model('SubscriptionPlan', subscriptionPlanSchema);

@@ -182,11 +182,10 @@ cd backend
 node utils/seed.js
 ```
 
-This creates:
-- Demo user: `demo@duka.rw` / `password123`
-- License key: `DUKA-DEMO-2024-FREE`
-- 10 sample products
-- 30 days of sales history
+This creates the public demo trial key `DUKA-DEMO-2024-FREE` (a one-time
+14-day trial per account). It is for local development only and refuses to
+run when `NODE_ENV=production`. Register an account in the app, then make it
+an admin with `node scripts/set-admin.js you@example.com`.
 
 ---
 

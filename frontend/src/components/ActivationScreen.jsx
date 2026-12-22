@@ -1,32 +1,10 @@
 import { useState } from 'react';
 import api from '../utils/api';
 
-export default function ActivationScreen({ onActivated }) {
+export default function ActivationScreen({ onActivated, notice = '' }) {
   const [licenseKey, setLicenseKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-
-  const getMachineId = async () => {
-    try {
-      if (window.electronAPI?.getDeviceId) {
-        return await window.electronAPI.getDeviceId();
-      }
-    } catch {
-      // Fallback handled below.
-    }
-    return `web-${navigator.platform || 'unknown'}-${navigator.userAgent.length}`;
-  };
-
-  const saveLicenseLocally = async (payload) => {
-    // Preferred: Electron bridge saves a real license.json file.
-    if (window.electronAPI?.saveLicenseFile) {
-      await window.electronAPI.saveLicenseFile(payload);
-      return;
-    }
-
-    // Fallback: keep activation state locally if file writer is not exposed yet.
-    localStorage.setItem('duka_license', JSON.stringify(payload));
-  };
 
   const handleActivate = async (e) => {
     e.preventDefault();
@@ -40,21 +18,23 @@ export default function ActivationScreen({ onActivated }) {
 
     setLoading(true);
     try {
-      const machineId = await getMachineId();
-      const { data } = await api.post('/license/activate', { key, machineId });
-
-      const licensePayload = {
-        key: key.toUpperCase(),
-        machineId,
-        activatedAt: data?.data?.activatedAt || new Date().toISOString(),
-        isUsed: true,
-      };
-
-      await saveLicenseLocally(licensePayload);
-
-      if (onActivated) {
-        onActivated(licensePayload);
+      // Desktop app: the main process checks the key with the server and
+      // saves it; the page never writes the license file itself.
+      if (window.electronAPI?.activateLicense) {
+        const result = await window.electronAPI.activateLicense(key);
+        if (!result?.success) {
+          setError(result?.message || 'Activation failed. Please try again.');
+          return;
+        }
+      } else {
+        await api.post('/license/activate', {
+          key,
+          machineId: `web-${navigator.platform || 'unknown'}-${navigator.userAgent.length}`,
+        });
+        localStorage.setItem('duka_license', JSON.stringify({ key: key.toUpperCase(), activatedAt: new Date().toISOString() }));
       }
+
+      if (onActivated) onActivated({ key: key.toUpperCase() });
     } catch (err) {
       setError(err?.response?.data?.message || 'Activation failed. Please try again.');
     } finally {
@@ -86,11 +66,17 @@ export default function ActivationScreen({ onActivated }) {
         <p style={{ marginTop: 8, color: 'var(--text-muted)', fontSize: 14 }}>
           Enter your license key to continue.
         </p>
+        {notice && (
+          <p role="status" style={{ marginTop: 8, fontSize: 13, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', padding: '8px 10px', borderRadius: 8 }}>
+            {notice}
+          </p>
+        )}
 
         <form onSubmit={handleActivate} style={{ marginTop: 20, display: 'grid', gap: 12 }}>
           <div className="form-group">
-            <label className="form-label">License Key</label>
+            <label className="form-label" htmlFor="activation-license-key">License Key</label>
             <input
+              id="activation-license-key"
               className="form-input form-input-lg"
               type="text"
               value={licenseKey}

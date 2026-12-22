@@ -5,6 +5,7 @@ const SubscriptionPlan = require('../../models/SubscriptionPlan');
 const User = require('../../models/User');
 const AuditLog = require('../../models/AuditLog');
 const FlutterwaveProvider = require('./FlutterwaveProvider');
+const { grantPaidSubscription } = require('../subscriptionGrant');
 
 class PaymentService {
   constructor() {
@@ -216,65 +217,68 @@ class PaymentService {
       throw new Error(payment.failureReason);
     }
 
-    // Mark payment SUCCESS
-    payment.status = 'SUCCESS';
-    payment.paidAt = new Date();
-    payment.providerStatus = verificationResult.status;
-    payment.providerTransactionId = verificationResult.providerTransactionId || providerTransactionId;
-    if (verificationResult.paymentMethod) {
-      payment.paymentMethod = verificationResult.paymentMethod;
+    // The provider's transaction must belong to THIS payment; otherwise one real
+    // transaction ID could be replayed against other pending payments.
+    if (verificationResult.txRef && verificationResult.txRef !== txRef) {
+      throw new Error('Transaction reference mismatch.');
     }
 
-    const now = new Date();
+    // Atomically claim the payment BEFORE touching the subscription, so a
+    // concurrent webhook + redirect, or a replayed transaction ID (unique
+    // index on providerTransactionId), can never extend a subscription twice.
+    const claimedTxId = verificationResult.providerTransactionId || providerTransactionId;
+    let claimed;
+    try {
+      claimed = await Payment.findOneAndUpdate(
+        { _id: payment._id, status: { $ne: 'SUCCESS' } },
+        {
+          $set: {
+            status: 'SUCCESS',
+            paidAt: new Date(),
+            providerStatus: verificationResult.status,
+            providerTransactionId: claimedTxId,
+            ...(verificationResult.paymentMethod ? { paymentMethod: verificationResult.paymentMethod } : {}),
+          },
+        },
+        { new: true }
+      );
+    } catch (err) {
+      if (err.code === 11000) {
+        throw new Error('This provider transaction has already been used.');
+      }
+      throw err;
+    }
+    if (!claimed) {
+      const existingSub = await Subscription.findById(payment.subscriptionId).populate('planId');
+      return {
+        success: true,
+        alreadyProcessed: true,
+        payment,
+        subscription: existingSub,
+        message: 'Payment already verified and processed.',
+      };
+    }
+    payment.status = claimed.status;
+    payment.paidAt = claimed.paidAt;
+    payment.providerStatus = claimed.providerStatus;
+    payment.providerTransactionId = claimed.providerTransactionId;
+    payment.paymentMethod = claimed.paymentMethod;
+
     const plan = payment.planId;
-    const durationDays = plan.durationDays || 30;
 
-    // Check for existing active or expiring subscription to extend cumulatively
-    const existingSub = await Subscription.findOne({
+    // Extend the current PAID subscription (early renewal keeps remaining
+    // days) or start a new one. Never extends the free-tier record.
+    const { subscription: finalSubscription, action: actionType } = await grantPaidSubscription({
       userId: payment.userId._id,
-      status: { $in: ['ACTIVE', 'TRIAL', 'EXPIRING_SOON'] },
-      endDate: { $gt: now },
-    }).sort({ endDate: -1 });
+      planId: plan._id,
+      durationDays: plan.durationDays || 30,
+      provider: payment.provider,
+      paymentId: payment._id,
+    });
 
-    let finalSubscription;
-    let actionType = 'SUBSCRIPTION_ACTIVATED';
-
-    if (existingSub) {
-      // User renewing early: extend from existing endDate
-      const newEndDate = new Date(existingSub.endDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
-      existingSub.endDate = newEndDate;
-      existingSub.planId = plan._id;
-      existingSub.status = 'ACTIVE';
-      existingSub.currentPaymentId = payment._id;
-      existingSub.source = 'PAYMENT';
-      await existingSub.save();
-      finalSubscription = existingSub;
-      actionType = 'SUBSCRIPTION_RENEWED';
-    } else {
-      // New subscription or re-activation from expired state
-      const startDate = now;
-      const endDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
-
-      finalSubscription = await Subscription.create({
-        userId: payment.userId._id,
-        planId: plan._id,
-        status: 'ACTIVE',
-        startDate,
-        endDate,
-        currentPaymentId: payment._id,
-        source: 'PAYMENT',
-        provider: payment.provider,
-      });
-    }
-
-    // Attach subscription to payment and user
+    // Attach subscription to payment
     payment.subscriptionId = finalSubscription._id;
     await payment.save();
-
-    await User.findByIdAndUpdate(payment.userId._id, {
-      currentSubscription: finalSubscription._id,
-      subscriptionStatus: 'ACTIVE',
-    });
 
     await AuditLog.create({
       userId: payment.userId._id,

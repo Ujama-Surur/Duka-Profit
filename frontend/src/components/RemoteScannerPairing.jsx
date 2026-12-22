@@ -1,12 +1,19 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
-import QRCode from 'qrcode.react';
+import { getSocketUrl } from '../utils/socketUrl';
 import toast from 'react-hot-toast';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { Smartphone, QrCode } from 'lucide-react';
 
 export default function RemoteScannerPairing({ onBarcodeScanned }) {
+  // Keep the latest callback in a ref: the parent passes a new function on
+  // every render, and depending on it reconnected the socket each time (scans
+  // sent during the reconnect were lost).
+  const onScanRef = useRef(onBarcodeScanned);
+  useEffect(() => {
+    onScanRef.current = onBarcodeScanned;
+  }, [onBarcodeScanned]);
   const { user } = useAuth();
   const [showQR, setShowQR] = useState(false);
   const [qrCode, setQrCode] = useState('');
@@ -16,10 +23,10 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
 
   useEffect(() => {
     // Connect to WebSocket server
-    const serverUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
-    const newSocket = io(serverUrl, {
+    // The server identifies the shop from the login token, not a client-sent ID
+    const newSocket = io(getSocketUrl(), {
       auth: {
-        userId: user?._id || user?.id,
+        token: localStorage.getItem('duka_token'),
         type: 'desktop',
       },
     });
@@ -48,8 +55,8 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
 
     newSocket.on('barcode:scanned', (data) => {
       console.log('Barcode received from remote scanner:', data);
-      if (onBarcodeScanned) {
-        onBarcodeScanned(data.barcode, data.deviceId);
+      if (onScanRef.current) {
+        onScanRef.current(data.barcode, data.deviceId);
       }
       toast.success(`Scanned from ${data.deviceId}: ${data.barcode}`);
     });
@@ -59,7 +66,7 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
     return () => {
       newSocket.disconnect();
     };
-  }, [onBarcodeScanned, user?._id, user?.id]);
+  }, [user?._id, user?.id]);
 
   const generateQRCode = async () => {
     setLoading(true);
@@ -137,11 +144,9 @@ export default function RemoteScannerPairing({ onBarcodeScanned }) {
             {qrCode ? (
               <img src={qrCode} alt="Pairing QR Code" style={{ width: 200, height: 200 }} />
             ) : (
-              <QRCode
-                value={`${window.location.origin}/scanner/connect?userId=${Date.now()}`}
-                size={200}
-                level="M"
-              />
+              <div style={{ width: 200, height: 200, display: 'grid', placeItems: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                Generating secure pairing code…
+              </div>
             )}
           </div>
           <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>

@@ -1,12 +1,15 @@
+import { escapeHtml } from '../utils/escapeHtml';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import api, { formatCurrency, formatDate, formatTime, offlineData } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
+import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
 import BarcodeScanner from '../components/BarcodeScanner';
 import RemoteScannerPairing from '../components/RemoteScannerPairing';
 import { useAuth } from '../context/AuthContext';
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import { ShoppingCart, Camera, Smartphone, Trash2, BarChart3, Receipt, X, Printer, Download, WifiOff, Utensils, Home, Package, Shirt, Banknote, CreditCard, Wifi, AlertTriangle, Check, Building, User, Search, Plus, Minus } from 'lucide-react';
 
 const PAYMENT_METHODS = ['cash', 'momo', 'card', 'bank', 'credit'];
@@ -16,6 +19,10 @@ export default function Checkout() {
   const { user } = useAuth();
   const [products, setProducts] = useState([]);
   const [cart, setCart] = useState([]);
+  // One idempotency key per sale: reused if the cashier presses Pay again
+  // after a timeout, so the server can't record the same sale twice.
+  // A different cart or payment method is a different sale and gets a new key.
+  const saleKeyRef = useRef(null);
   const [activeTab, setActiveTab] = useState('pos'); // 'pos' | 'history'
   const [productSearch, setProductSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -53,6 +60,14 @@ export default function Checkout() {
   useEffect(() => {
     handleBarcodeDetectedRef.current = handleBarcodeDetected;
   }, [products]);
+
+  // Close receipt modal on Escape
+  useEffect(() => {
+    if (!showReceipt) return;
+    const onKey = (e) => { if (e.key === 'Escape') setShowReceipt(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showReceipt]);
 
   // Autofocus the input field on mount
   useEffect(() => {
@@ -102,25 +117,76 @@ export default function Checkout() {
     loadSalesHistory();
   }, []);
 
+  const rateInfo = useExchangeRate();
+  // The exchange rate moved: reload prices, including items already in the cart
+  useOnPricesUpdated(async () => {
+    const fresh = await loadProducts();
+    if (!fresh) return;
+    const byId = new Map(fresh.map(p => [p._id, p]));
+    const changed = cart.some(item => byId.has(item._id) && byId.get(item._id).sellingPrice !== item.sellingPrice);
+    if (!changed) return;
+    setCart(prev => prev.map(item => {
+      const p = byId.get(item._id);
+      return p ? { ...item, sellingPrice: p.sellingPrice, costPrice: p.costPrice } : item;
+    }));
+    toast('Prices changed with the exchange rate. The cart total has been updated.', { duration: 6000 });
+  });
+
   const loadProducts = async () => {
     try {
       const { data } = await api.get('/products');
       setProducts(data);
       await offlineData.set('products', data);
+      return data;
     } catch {
       const cached = await offlineData.get('products');
       if (cached) setProducts(cached);
     }
   };
 
+  // GET /sales returns one row per line item (a multi-item sale repeats its
+  // _id). Regroup rows into receipts with `items` and `totalAmount`, the shape
+  // the history list and receipt printing expect.
+  const groupSalesForHistory = (rows) => {
+    if (!Array.isArray(rows)) return [];
+    const byId = new Map();
+    for (const row of rows) {
+      if (row.items && row.totalAmount !== undefined) { byId.set(row._id, row); continue; }
+      let sale = byId.get(row._id);
+      if (!sale) {
+        sale = {
+          _id: row._id,
+          createdAt: row.createdAt,
+          paymentMethod: row.paymentMethod,
+          customerName: row.customerName,
+          customerPhone: row.customerPhone,
+          items: [],
+          totalAmount: 0,
+        };
+        byId.set(row._id, sale);
+      }
+      const unitPrice = row.sellingPriceSnapshot ?? row.sellingPrice ?? 0;
+      const subtotal = row.revenue ?? unitPrice * (row.quantity || 0);
+      sale.items.push({
+        productName: row.productName || row.product?.productName || 'Item',
+        quantity: row.quantity,
+        unitPrice,
+        subtotal,
+      });
+      sale.totalAmount += subtotal;
+    }
+    return [...byId.values()];
+  };
+
   const loadSalesHistory = async () => {
     try {
       const { data } = await api.get('/sales?limit=50');
-      setSalesHistory(data);
-      await offlineData.set('sales_history', data);
+      const grouped = groupSalesForHistory(data);
+      setSalesHistory(grouped);
+      await offlineData.set('sales_history', grouped);
     } catch {
       const cached = await offlineData.get('sales_history');
-      if (cached) setSalesHistory(cached);
+      if (cached) setSalesHistory(groupSalesForHistory(cached));
     }
   };
 
@@ -133,8 +199,27 @@ export default function Checkout() {
 
     setManualBarcode(barcode);
     setShowScanner(false);
-    setLookupLoading(true);
 
+    // The product list on the device (also cached for offline use) has the
+    // barcodes, so scanning keeps working without a connection.
+    const addFromDevice = () => {
+      const local = products.find((p) => p.barcode && String(p.barcode).trim() === barcode);
+      if (!local) return false;
+      addToCart(local);
+      toast.success(`Added ${local.productName} to cart`);
+      setManualBarcode('');
+      setTimeout(() => {
+        if (barcodeInputRef.current) barcodeInputRef.current.focus();
+      }, 50);
+      return true;
+    };
+
+    if (!navigator.onLine) {
+      if (!addFromDevice()) toast.error('Product not found with this barcode');
+      return;
+    }
+
+    setLookupLoading(true);
     try {
       const { data } = await api.get(`/products/barcode/${encodeURIComponent(barcode)}`);
       if (data?.found && data?.product) {
@@ -151,6 +236,8 @@ export default function Checkout() {
     } catch (err) {
       if (err.response?.status === 404) {
         toast.error('Product not found with this barcode');
+      } else if (!err.response && addFromDevice()) {
+        // server unreachable: found in the product list on this device
       } else {
         toast.error('Failed to look up barcode');
       }
@@ -220,6 +307,10 @@ export default function Checkout() {
     return sum + (profitPerUnit * item.quantity);
   }, 0);
 
+  useEffect(() => {
+    saleKeyRef.current = null;
+  }, [cart, paymentMethod, customerName]);
+
   const handleCheckout = async () => {
     if (cart.length === 0) {
       toast.error('Cart is empty');
@@ -232,8 +323,10 @@ export default function Checkout() {
     }
 
     setProcessing(true);
+    if (!saleKeyRef.current) saleKeyRef.current = newSaleKey();
     try {
       const saleData = {
+        offlineSyncId: saleKeyRef.current,
         items: cart.map(item => ({
           productId: item._id,
           productName: item.productName,
@@ -250,12 +343,17 @@ export default function Checkout() {
       };
 
       let newSale;
-      if (navigator.onLine) {
-        const { data } = await api.post('/sales/checkout', saleData);
-        newSale = data;
-      } else {
-        // Store offline
-        await offlineData.queueOperation({ method: 'post', url: '/sales/checkout', data: saleData });
+      // Queue the sale on the device. Used offline, and also when the browser
+      // says "online" but the server can't be reached (Wi-Fi without internet,
+      // a timeout): the sale's key means it is recorded once even if the
+      // first attempt did reach the server.
+      const saveOffline = async () => {
+        // soldAt: the sale is recorded at the time it was made, not when it syncs
+        await offlineData.queueOperation({
+          method: 'post',
+          url: '/sales/checkout',
+          data: { ...saleData, soldAt: new Date().toISOString() },
+        });
         newSale = {
           ...saleData,
           _id: `offline_${Date.now()}`,
@@ -263,6 +361,18 @@ export default function Checkout() {
           offline: true,
         };
         toast('Sale saved offline', { icon: <WifiOff size={16} /> });
+      };
+
+      if (navigator.onLine) {
+        try {
+          const { data } = await api.post('/sales/checkout', saleData);
+          newSale = data;
+        } catch (postErr) {
+          if (postErr.response) throw postErr; // the server answered: a real error
+          await saveOffline();
+        }
+      } else {
+        await saveOffline();
       }
 
       // Update local stock
@@ -297,7 +407,7 @@ export default function Checkout() {
     
     // Shop name/logo placeholder
     doc.setFontSize(20);
-    doc.setTextColor(0, 102, 204);
+    doc.setTextColor(16, 59, 58);
     doc.text(user?.storeName || 'Duka Profit', 105, 20, { align: 'center' });
     
     // Receipt header
@@ -328,12 +438,12 @@ export default function Checkout() {
       formatCurrency(item.subtotal),
     ]);
     
-    doc.autoTable({
+    autoTable(doc, {
       startY: 50,
       head: [['Item', 'Qty', 'Price', 'Subtotal']],
       body: tableData,
       theme: 'plain',
-      headStyles: { fillColor: [0, 102, 204] },
+      headStyles: { fillColor: [16, 59, 58], textColor: 255 },
     });
     
     // Total
@@ -366,27 +476,33 @@ export default function Checkout() {
 
   const printReceipt = (sale) => {
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      toast.error('Could not open print window. Please allow pop-ups.');
+      return;
+    }
+    // The print page can't reach back into the app (and its stored login)
+    printWindow.opener = null;
     printWindow.document.write(`
       <html>
         <head>
           <title>Receipt #${sale._id}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 20px; max-width: 400px; margin: 0 auto; }
-            h1 { text-align: center; color: #06C; margin-bottom: 5px; }
+            h1 { text-align: center; color: #103B3A; margin-bottom: 5px; }
             .receipt-header { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .receipt-id { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .date { text-align: center; color: #666; font-size: 12px; margin-bottom: 20px; }
             table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
             th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
-            th { background: #06C; color: white; }
+            th { background: #103B3A; color: white; }
             .total { text-align: right; font-size: 18px; font-weight: bold; margin-top: 20px; }
             .payment { text-align: right; color: #666; margin-top: 5px; text-transform: uppercase; }
             .thank-you { text-align: center; color: #666; margin-top: 30px; }
           </style>
         </head>
         <body>
-          <h1>${user?.storeName || 'Duka Profit'}</h1>
-          ${user?.receiptHeader ? `<div class="receipt-header">${user.receiptHeader}</div>` : ''}
+          <h1>${escapeHtml(user?.storeName || 'Duka Profit')}</h1>
+          ${user?.receiptHeader ? `<div class="receipt-header">${escapeHtml(user.receiptHeader)}</div>` : ''}
           <div class="receipt-id">Receipt #${sale._id}</div>
           <div class="date">${formatDate(new Date(sale.createdAt))} ${formatTime(sale.createdAt)}</div>
           <table>
@@ -396,7 +512,7 @@ export default function Checkout() {
             <tbody>
               ${sale.items.map(item => `
                 <tr>
-                  <td>${item.productName}</td>
+                  <td>${escapeHtml(item.productName)}</td>
                   <td>${item.quantity}</td>
                   <td>${formatCurrency(item.unitPrice)}</td>
                   <td>${formatCurrency(item.subtotal)}</td>
@@ -405,14 +521,14 @@ export default function Checkout() {
             </tbody>
           </table>
           <div class="total">Total: ${formatCurrency(sale.totalAmount)}</div>
-          <div class="payment">Payment: ${sale.paymentMethod || 'CASH'}</div>
+          <div class="payment">Payment: ${escapeHtml(sale.paymentMethod || 'CASH')}</div>
           ${sale.paymentMethod === 'credit' && sale.customerName ? `
             <div style="text-align: right; color: #444; font-size: 13px; margin-top: 5px;">
-              <strong>Customer:</strong> ${sale.customerName}
-              ${sale.customerPhone ? `<br/><strong>Phone:</strong> ${sale.customerPhone}` : ''}
+              <strong>Customer:</strong> ${escapeHtml(sale.customerName)}
+              ${sale.customerPhone ? `<br/><strong>Phone:</strong> ${escapeHtml(sale.customerPhone)}` : ''}
             </div>
           ` : ''}
-          <div class="thank-you">${user?.receiptFooter || 'Thank you for your purchase!'}</div>
+          <div class="thank-you">${escapeHtml(user?.receiptFooter || 'Thank you for your purchase!')}</div>
         </body>
       </html>
     `);
@@ -565,6 +681,7 @@ export default function Checkout() {
                         ref={barcodeInputRef}
                         className="form-input"
                         placeholder="Scan or type barcode, then press Enter..."
+                        aria-label="Barcode"
                         value={manualBarcode}
                         onChange={(e) => setManualBarcode(e.target.value)}
                         disabled={lookupLoading}
@@ -619,6 +736,7 @@ export default function Checkout() {
                       type="text"
                       className="form-input"
                       placeholder="Search items..."
+                      aria-label="Search products"
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
                       style={{ paddingLeft: '34px', padding: '8px 12px 8px 34px', fontSize: '13px' }}
@@ -632,6 +750,7 @@ export default function Checkout() {
                     <button
                       key={cat}
                       onClick={() => setSelectedCategory(cat)}
+                      aria-pressed={selectedCategory === cat}
                       style={{
                         padding: '6px 14px',
                         borderRadius: '999px',
@@ -678,6 +797,16 @@ export default function Checkout() {
                           key={product._id}
                           className="card-interactive"
                           onClick={() => !isOutOfStock && addToCart(product)}
+                          role="button"
+                          tabIndex={0}
+                          aria-disabled={isOutOfStock || undefined}
+                          aria-label={`Add ${product.productName} to cart${isOutOfStock ? ' (out of stock)' : ''}`}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              if (!isOutOfStock) addToCart(product);
+                            }
+                          }}
                           style={{
                             padding: '14px',
                             background: inCart ? '#F0FDF4' : 'white',
@@ -725,7 +854,7 @@ export default function Checkout() {
 
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
                             <span style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--green-primary)' }}>
-                              {formatCurrency(product.sellingPrice)}
+                              <DualPrice amount={product.sellingPrice} rateInfo={rateInfo} />
                             </span>
                             <span style={{
                               fontSize: '11px',
@@ -830,6 +959,7 @@ export default function Checkout() {
                           <button 
                             className="btn btn-ghost btn-sm"
                             onClick={() => updateQuantity(item._id, item.quantity - 1)}
+                            aria-label={`Decrease quantity of ${item.productName}`}
                             style={{ padding: '4px 8px', height: '28px', minWidth: '28px', borderRadius: '6px' }}
                           >
                             <Minus size={13} />
@@ -840,6 +970,7 @@ export default function Checkout() {
                           <button 
                             className="btn btn-ghost btn-sm"
                             onClick={() => updateQuantity(item._id, item.quantity + 1)}
+                            aria-label={`Increase quantity of ${item.productName}`}
                             disabled={item.quantity >= item.stock}
                             style={{ padding: '4px 8px', height: '28px', minWidth: '28px', borderRadius: '6px' }}
                           >
@@ -848,6 +979,7 @@ export default function Checkout() {
                           <button 
                             className="btn btn-ghost btn-sm"
                             onClick={() => removeFromCart(item._id)}
+                            aria-label={`Remove ${item.productName} from cart`}
                             style={{ color: '#EF4444', padding: '4px 6px', height: '28px' }}
                           >
                             <Trash2 size={14} />
@@ -890,15 +1022,15 @@ export default function Checkout() {
                       color: 'var(--text)'
                     }}>
                       <span>Total:</span>
-                      <span style={{ color: 'var(--green-primary)' }}>{formatCurrency(cartTotal)}</span>
+                      <span style={{ color: 'var(--green-primary)', textAlign: 'right' }}><DualPrice amount={cartTotal} rateInfo={rateInfo} /></span>
                     </div>
 
                     {/* Payment Method Selector */}
                     <div style={{ marginTop: '12px' }}>
-                      <label className="form-label" style={{ marginBottom: '6px', display: 'block', fontSize: '12px' }}>
+                      <label id="checkout-payment-method-label" className="form-label" style={{ marginBottom: '6px', display: 'block', fontSize: '12px' }}>
                         Payment Method
                       </label>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                      <div role="group" aria-labelledby="checkout-payment-method-label" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
                         {[
                           { id: 'cash', label: 'Cash', icon: <Banknote size={15} /> },
                           { id: 'momo', label: 'MoMo', icon: <Smartphone size={15} /> },
@@ -910,6 +1042,7 @@ export default function Checkout() {
                             key={m.id}
                             type="button"
                             onClick={() => setPaymentMethod(m.id)}
+                            aria-pressed={paymentMethod === m.id}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -953,6 +1086,7 @@ export default function Checkout() {
                           <input
                             type="text"
                             placeholder="Customer name *"
+                            aria-label="Customer name"
                             className="form-input"
                             value={customerName}
                             onChange={e => setCustomerName(e.target.value)}
@@ -963,6 +1097,7 @@ export default function Checkout() {
                           <input
                             type="text"
                             placeholder="Phone number (optional)"
+                            aria-label="Customer phone number (optional)"
                             className="form-input"
                             value={customerPhone}
                             onChange={e => setCustomerPhone(e.target.value)}
@@ -1061,7 +1196,13 @@ export default function Checkout() {
                       <span style={{ fontWeight: 800, fontSize: '18px', color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
                         {formatCurrency(sale.totalAmount)}
                       </span>
-                      <button className="btn btn-outline btn-sm" style={{ padding: '6px 12px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        style={{ padding: '6px 12px' }}
+                        aria-label={`View receipt for sale ${sale._id?.slice(-8) || 'OFFLINE'}`}
+                        onClick={(e) => { e.stopPropagation(); setShowReceipt(sale); }}
+                      >
                         <Receipt size={14} style={{ marginRight: 4 }} /> Receipt
                       </button>
                     </div>
@@ -1075,15 +1216,15 @@ export default function Checkout() {
         {/* Receipt Modal */}
       {showReceipt && (
         <div className="modal-overlay" onClick={() => setShowReceipt(null)}>
-          <div className="card" style={{ maxWidth: '500px', margin: '40px auto' }} onClick={e => e.stopPropagation()}>
+          <div className="card" role="dialog" aria-modal="true" aria-labelledby="checkout-receipt-title" style={{ maxWidth: '500px', margin: '40px auto' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px' }}>
-              <h2 style={{ fontSize: '20px', fontWeight: 700, display:'flex',alignItems:'center',gap:8 }}><Receipt size={20} /> Receipt</h2>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowReceipt(null)}><X size={20} /></button>
+              <h2 id="checkout-receipt-title" style={{ fontSize: '20px', fontWeight: 700, display:'flex',alignItems:'center',gap:8 }}><Receipt size={20} /> Receipt</h2>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setShowReceipt(null)} aria-label="Close receipt"><X size={20} /></button>
             </div>
 
             <div ref={receiptRef} style={{ padding: '20px', background: 'white', borderRadius: '8px', marginBottom: '24px' }}>
               <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-                <h3 style={{ fontSize: '24px', color: '#06C', marginBottom: '8px' }}>{user?.storeName || 'Duka Profit'}</h3>
+                <h3 style={{ fontSize: '24px', color: '#103B3A', marginBottom: '8px' }}>{user?.storeName || 'Duka Profit'}</h3>
                 {user?.receiptHeader && <p style={{ fontSize: '12px', color: '#666', marginBottom: '8px' }}>{user.receiptHeader}</p>}
                 <p style={{ fontSize: '12px', color: '#666' }}>Receipt #{showReceipt._id}</p>
                 <p style={{ fontSize: '12px', color: '#666' }}>
@@ -1093,11 +1234,11 @@ export default function Checkout() {
 
               <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '20px' }}>
                 <thead>
-                  <tr style={{ background: '#06C', color: 'white' }}>
-                    <th style={{ padding: '8px', textAlign: 'left' }}>Item</th>
-                    <th style={{ padding: '8px', textAlign: 'center' }}>Qty</th>
-                    <th style={{ padding: '8px', textAlign: 'right' }}>Price</th>
-                    <th style={{ padding: '8px', textAlign: 'right' }}>Subtotal</th>
+                  <tr style={{ background: '#103B3A', color: 'white' }}>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'left' }}>Item</th>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'center' }}>Qty</th>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'right' }}>Price</th>
+                    <th style={{ padding: '8px', color: 'white', textAlign: 'right' }}>Subtotal</th>
                   </tr>
                 </thead>
                 <tbody>

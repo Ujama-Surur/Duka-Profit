@@ -62,6 +62,14 @@ export default function Finance() {
   const [formDate, setFormDate] = useState('');
   const [savingTransaction, setSavingTransaction] = useState(false);
 
+  // Close modal on Escape
+  useEffect(() => {
+    if (!showModal) return;
+    const onKey = (e) => { if (e.key === 'Escape') setShowModal(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showModal]);
+
   useEffect(() => {
     loadTransactions();
   }, [filterType, filterCategory, search, dateFrom, dateTo, minAmount, maxAmount, sortBy, page, limit]);
@@ -274,6 +282,7 @@ export default function Finance() {
             <input
               className={styles.searchInput}
               placeholder="Search memo description or category..."
+              aria-label="Search transactions"
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
@@ -283,6 +292,7 @@ export default function Finance() {
           <select
             className={styles.filterSelect}
             value={filterType}
+            aria-label="Filter by type"
             onChange={e => setFilterType(e.target.value)}
           >
             <option value="">All Types (debits & credits)</option>
@@ -295,6 +305,7 @@ export default function Finance() {
           <select
             className={styles.filterSelect}
             value={filterCategory}
+            aria-label="Filter by category"
             onChange={e => setFilterCategory(e.target.value)}
           >
             <option value="">All Categories</option>
@@ -312,6 +323,7 @@ export default function Finance() {
           <select
             className={styles.filterSelect}
             value={sortBy}
+            aria-label="Sort transactions"
             onChange={e => setSortBy(e.target.value)}
           >
             <option value="date_desc">Newest Recorded</option>
@@ -347,6 +359,7 @@ export default function Finance() {
             className="btn btn-secondary" 
             onClick={loadTransactions}
             title="Refresh Data"
+            aria-label="Refresh data"
             disabled={loading}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '10px 14px' }}
           >
@@ -359,8 +372,9 @@ export default function Finance() {
         {showAdvanced && (
           <div className={styles.advancedFiltersGrid}>
             <div className={styles.filterGroup}>
-              <label className={styles.filterLabel}>Date From</label>
+              <label className={styles.filterLabel} htmlFor="finance-date-from">Date From</label>
               <input
+                id="finance-date-from"
                 type="date"
                 className={styles.filterInput}
                 value={dateFrom}
@@ -368,8 +382,9 @@ export default function Finance() {
               />
             </div>
             <div className={styles.filterGroup}>
-              <label className={styles.filterLabel}>Date To</label>
+              <label className={styles.filterLabel} htmlFor="finance-date-to">Date To</label>
               <input
+                id="finance-date-to"
                 type="date"
                 className={styles.filterInput}
                 value={dateTo}
@@ -377,8 +392,9 @@ export default function Finance() {
               />
             </div>
             <div className={styles.filterGroup}>
-              <label className={styles.filterLabel}>Min Amount (RWF)</label>
+              <label className={styles.filterLabel} htmlFor="finance-min-amount">Min Amount (RWF)</label>
               <input
+                id="finance-min-amount"
                 type="number"
                 min="0"
                 placeholder="Minimum amount..."
@@ -388,8 +404,9 @@ export default function Finance() {
               />
             </div>
             <div className={styles.filterGroup}>
-              <label className={styles.filterLabel}>Max Amount (RWF)</label>
+              <label className={styles.filterLabel} htmlFor="finance-max-amount">Max Amount (RWF)</label>
               <input
+                id="finance-max-amount"
                 type="number"
                 min="0"
                 placeholder="Maximum amount..."
@@ -502,6 +519,7 @@ export default function Finance() {
                             style={{ color: 'var(--red)' }}
                             onClick={() => handleVoidTransaction(item._id, item.description)}
                             title="Void manual entry"
+                            aria-label={`Void manual entry ${item.description || ''}`.trim()}
                           >
                             <Trash2 size={16} />
                           </button>
@@ -585,12 +603,12 @@ export default function Finance() {
       {/* Manual Credits/Debits Post Modal */}
       {showModal && (
         <div className={styles.modalOverlay} onClick={() => setShowModal(false)}>
-          <div className={styles.modalWindow} onClick={e => e.stopPropagation()}>
+          <div className={styles.modalWindow} role="dialog" aria-modal="true" aria-labelledby="finance-modal-title" onClick={e => e.stopPropagation()}>
             
             {/* Modal Header */}
             <div className={styles.modalHeader}>
-              <h3 className={styles.modalTitle}>Record Financial Transaction</h3>
-              <button className={styles.closeBtn} onClick={() => setShowModal(false)}>
+              <h3 id="finance-modal-title" className={styles.modalTitle}>Record Financial Transaction</h3>
+              <button type="button" className={styles.closeBtn} onClick={() => setShowModal(false)} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
@@ -600,12 +618,13 @@ export default function Finance() {
               
               {/* Type Toggle Selector */}
               <div className="form-group">
-                <label className="form-label">Flow Direction</label>
-                <div className={styles.typeSelector}>
+                <label id="finance-flow-direction-label" className="form-label">Flow Direction</label>
+                <div className={styles.typeSelector} role="group" aria-labelledby="finance-flow-direction-label">
                   <button
                     type="button"
                     className={`${styles.typeBtn} ${formType === 'income' ? styles.typeBtnActiveIncome : ''}`}
                     onClick={() => setFormType('income')}
+                    aria-pressed={formType === 'income'}
                   >
                     <ArrowUpRight size={16} />
                     Income (+ Credit)
@@ -614,6 +633,7 @@ export default function Finance() {
                     type="button"
                     className={`${styles.typeBtn} ${formType === 'expense' ? styles.typeBtnActiveExpense : ''}`}
                     onClick={() => setFormType('expense')}
+                    aria-pressed={formType === 'expense'}
                   >
                     <ArrowDownRight size={16} />
                     Expense (- Debit)
@@ -623,12 +643,13 @@ export default function Finance() {
 
               {/* Amount Row */}
               <div className="form-group">
-                <label className="form-label">Transaction Amount (RWF)</label>
+                <label className="form-label" htmlFor="finance-amount">Transaction Amount (RWF)</label>
                 <div style={{ position: 'relative' }}>
                   <span style={{ position: 'absolute', left: 14, top: '50%', transform: 'translateY(-50%)', fontWeight: 700, color: 'var(--text-muted)' }}>
                     RWF
                   </span>
                   <input
+                    id="finance-amount"
                     type="number"
                     min="0.01"
                     step="any"
@@ -644,8 +665,9 @@ export default function Finance() {
 
               {/* Category selector depending on type selection */}
               <div className="form-group">
-                <label className="form-label">Accounting Category</label>
+                <label className="form-label" htmlFor="finance-category">Accounting Category</label>
                 <select
+                  id="finance-category"
                   className={styles.filterSelect}
                   style={{ width: '100%', minWidth: '100%' }}
                   value={formCategory}
@@ -660,8 +682,9 @@ export default function Finance() {
 
               {/* Date Input */}
               <div className="form-group">
-                <label className="form-label">Transaction Date (Optional)</label>
+                <label className="form-label" htmlFor="finance-date">Transaction Date (Optional)</label>
                 <input
+                  id="finance-date"
                   type="date"
                   className="form-input"
                   value={formDate}
@@ -671,8 +694,9 @@ export default function Finance() {
 
               {/* Description memo */}
               <div className="form-group">
-                <label className="form-label">Memo Description</label>
+                <label className="form-label" htmlFor="finance-description">Memo Description</label>
                 <textarea
+                  id="finance-description"
                   className={styles.textareaField}
                   placeholder="Explain transaction details (e.g. Supplier name, rent period, utility bill month...)"
                   value={formDescription}

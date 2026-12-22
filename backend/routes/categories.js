@@ -1,4 +1,5 @@
 const express = require('express');
+const escapeRegex = require('../utils/escapeRegex');
 const { body } = require('express-validator');
 const Category = require('../models/Category');
 const { protect } = require('../middleware/auth');
@@ -29,7 +30,7 @@ router.post('/', [
     const { name, description } = req.body;
     
     // Check if category already exists for user
-    const existing = await Category.findOne({ userId: req.user._id, name: { $regex: new RegExp(`^${name}$`, 'i') } });
+    const existing = await Category.findOne({ userId: req.user._id, name: { $regex: new RegExp(`^${escapeRegex(name)}$`, 'i') } });
     if (existing) {
       return res.status(400).json({ message: 'Category with this name already exists' });
     }
@@ -59,7 +60,7 @@ router.put('/:id', [
     // Check if another category has the same name
     const existing = await Category.findOne({
       userId: req.user._id,
-      name: { $regex: new RegExp(`^${name}$`, 'i') },
+      name: { $regex: new RegExp(`^${escapeRegex(name)}$`, 'i') },
       _id: { $ne: req.params.id }
     });
     if (existing) {

@@ -7,11 +7,16 @@ const {
   format, subDays,
 } = require('date-fns');
 const Sale = require('../models/Sale');
+const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
+const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
+const { getShopTimeZone, inZone, dayKey } = require('../utils/shopTime');
 
 const router = express.Router();
 router.use(protect);
+// Pro feature: blocked for the free plan on the server, not only in the UI
+router.use(requireEntitlement('PROFIT_REPORTS'));
 
 // GET /api/reports?period=day|week|month|year
 router.get('/', [
@@ -21,7 +26,9 @@ router.get('/', [
   try {
     const { period = 'week' } = req.query;
     const userId = req.user._id;
-    const now = new Date();
+    // All boundaries and buckets follow the shop's time zone
+    const tz = getShopTimeZone(req);
+    const now = inZone(tz);
 
     // Determine date range
     let startDate, endDate;
@@ -47,11 +54,27 @@ router.get('/', [
     // Fetch all sales in range
     const sales = await Sale.find({
       userId,
-      createdAt: { $gte: startDate, $lte: endDate },
+      createdAt: { $gte: new Date(startDate.getTime()), $lte: new Date(endDate.getTime()) },
     })
-      .populate('productId', 'productName category costPrice sellingPrice')
+      .populate('productId', 'productName category unitType costPrice sellingPrice')
       .sort({ createdAt: -1 })
       .lean();
+
+    // Checkout lines recorded before category/unit were saved on each line:
+    // look them up from the product so breakdowns don't lump them into "other".
+    const missingIds = new Set();
+    for (const sale of sales) {
+      for (const item of sale.items || []) {
+        if (item.productId && (!item.category || !item.unitType)) missingIds.add(String(item.productId));
+      }
+    }
+    const productInfo = new Map();
+    if (missingIds.size) {
+      const products = await Product.find({ _id: { $in: [...missingIds] }, userId })
+        .select('category unitType')
+        .lean();
+      for (const p of products) productInfo.set(String(p._id), p);
+    }
 
     // Normalize sales data - handle both single-item and checkout sales
     const normalizedSales = [];
@@ -64,8 +87,8 @@ router.get('/', [
             createdAt: sale.createdAt,
             productId: item.productId || null,
             productName: item.productName,
-            category: item.category || 'other',
-            unitType: item.unitType || 'pieces',
+            category: item.category || productInfo.get(String(item.productId))?.category || 'other',
+            unitType: item.unitType || productInfo.get(String(item.productId))?.unitType || 'pieces',
             costPrice: item.costPrice,
             sellingPrice: item.unitPrice,
             quantity: item.quantity,
@@ -101,7 +124,7 @@ router.get('/', [
     if (period === 'day') {
       // Hourly breakdown
       for (let h = 0; h < 24; h++) {
-        const hourSales = normalizedSales.filter(s => new Date(s.createdAt).getHours() === h);
+        const hourSales = normalizedSales.filter(s => inZone(tz, new Date(s.createdAt)).getHours() === h);
         chartData.push({
           label: `${h.toString().padStart(2, '0')}:00`,
           revenue: hourSales.reduce((sum, s) => sum + s.revenue, 0),
@@ -113,7 +136,7 @@ router.get('/', [
       const days = eachDayOfInterval({ start: startDate, end: endDate });
       for (const day of days) {
         const daySales = normalizedSales.filter(s =>
-          new Date(s.createdAt).toDateString() === day.toDateString()
+          dayKey(tz, s.createdAt) === dayKey(tz, day)
         );
         chartData.push({
           label: format(day, 'EEE'),
@@ -124,13 +147,15 @@ router.get('/', [
     } else if (period === 'month') {
       // Weekly buckets
       for (let week = 1; week <= 5; week++) {
-        const weekStart = new Date(startDate);
+        const weekStart = inZone(tz, startDate);
         weekStart.setDate((week - 1) * 7 + 1);
-        const weekEnd = new Date(startDate);
-        weekEnd.setDate(week * 7);
+        // Exclusive upper bound = start of the next week, so the last day of
+        // each week (7th, 14th, 21st, 28th) is fully included.
+        const nextWeekStart = inZone(tz, startDate);
+        nextWeekStart.setDate(week * 7 + 1);
         const weekSales = normalizedSales.filter(s => {
           const d = new Date(s.createdAt);
-          return d >= weekStart && d <= weekEnd;
+          return d >= weekStart && d < nextWeekStart;
         });
         if (weekSales.length > 0 || week <= 4) {
           chartData.push({
@@ -145,7 +170,7 @@ router.get('/', [
       const months = eachMonthOfInterval({ start: startDate, end: endDate });
       for (const month of months) {
         const monthSales = normalizedSales.filter(s => {
-          const d = new Date(s.createdAt);
+          const d = inZone(tz, new Date(s.createdAt));
           return d.getMonth() === month.getMonth() && d.getFullYear() === month.getFullYear();
         });
         chartData.push({
@@ -241,7 +266,8 @@ router.get('/', [
         totalRevenue,
         totalCost,
         totalProfit,
-        salesCount: normalizedSales.length,
+        // Number of sales, not product lines (a 3-item checkout is one sale)
+        salesCount: new Set(normalizedSales.map((s) => String(s._id))).size,
         profitMargin,
         period,
         startDate,

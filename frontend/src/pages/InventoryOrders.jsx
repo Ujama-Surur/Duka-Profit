@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate } from '../utils/api';
+import { useOnPricesUpdated } from '../utils/livePrices';
+import { escapeHtml } from '../utils/escapeHtml';
 import styles from './InventoryOrders.module.css';
 import { 
   FileText, Plus, Search, Trash2, Printer, Check, X, 
@@ -41,9 +43,37 @@ export default function InventoryOrders() {
   const [rejectingOrder, setRejectingOrder] = useState(null);
   const [rejectionReason, setRejectionReason] = useState('');
 
+  // Close the topmost open modal on Escape
+  useEffect(() => {
+    if (!selectedOrder && !rejectingOrder) return;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      if (rejectingOrder) setRejectingOrder(null);
+      else setSelectedOrder(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedOrder, rejectingOrder]);
+
   useEffect(() => {
     loadData();
   }, []);
+
+  // The exchange rate moved: refresh prices, including lines in an order being
+  // written, except where a different selling price was typed
+  useOnPricesUpdated(async () => {
+    try {
+      const { data } = await api.get('/products');
+      const before = new Map(products.map(p => [p._id, p.sellingPrice || 0]));
+      const now = new Map(data.map(p => [p._id, p.sellingPrice || 0]));
+      setProducts(data);
+      setOrderItems(prev => prev.map(item =>
+        now.has(item.product) && item.sellingPrice === before.get(item.product)
+          ? { ...item, sellingPrice: now.get(item.product) }
+          : item
+      ));
+    } catch { /* offline: prices refresh on the next load */ }
+  });
 
   const loadData = async () => {
     setLoading(true);
@@ -229,13 +259,23 @@ export default function InventoryOrders() {
 
   const printOrder = (order) => {
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      toast.error('Allow pop-ups for this app to print orders.');
+      return;
+    }
+    // The print page can't reach back into the app (and its stored login)
+    printWindow.opener = null;
     const orderDate = new Date(order.createdAt);
     const dateStr = orderDate.toLocaleDateString();
+    // Every value from the order is escaped: a product name or note such as
+    // <img onerror=...> must print as text, not run as script.
+    const orderNo = escapeHtml(order.orderNumber);
+    const status = ['pending', 'approved', 'rejected'].includes(order.status) ? order.status : 'pending';
     
     printWindow.document.write(`
       <html>
         <head>
-          <title>Order Receipt - ${order.orderNumber}</title>
+          <title>Order Receipt - ${orderNo}</title>
           <style>
             body { font-family: 'Inter', sans-serif; padding: 40px; color: #1f2937; }
             h1 { font-size: 24px; font-weight: 800; text-align: center; color: #16a34a; margin-bottom: 4px; }
@@ -259,15 +299,15 @@ export default function InventoryOrders() {
         </head>
         <body>
           <h1>Stock Replenishment Order</h1>
-          <div class="header-subtitle">${order.orderNumber}</div>
+          <div class="header-subtitle">${orderNo}</div>
           
           <div class="meta-section">
             <div class="meta-col">
               <p><span class="meta-label">Date Generated:</span> <span class="meta-val">${dateStr}</span></p>
-              <p><span class="meta-label">Order Number:</span> <span class="meta-val">${order.orderNumber}</span></p>
+              <p><span class="meta-label">Order Number:</span> <span class="meta-val">${orderNo}</span></p>
             </div>
             <div class="meta-col" style="text-align: right;">
-              <p><span class="meta-label">Status:</span> <span class="badge status-${order.status}">${order.status}</span></p>
+              <p><span class="meta-label">Status:</span> <span class="badge status-${status}">${status}</span></p>
               ${order.approvedAt ? `<p><span class="meta-label">Approved:</span> <span class="meta-val">${new Date(order.approvedAt).toLocaleDateString()}</span></p>` : ''}
             </div>
           </div>
@@ -285,8 +325,8 @@ export default function InventoryOrders() {
             <tbody>
               ${order.items.map(item => `
                 <tr>
-                  <td style="font-weight:600;">${item.productName}</td>
-                  <td>${item.quantity}</td>
+                  <td style="font-weight:600;">${escapeHtml(item.productName)}</td>
+                  <td>${escapeHtml(item.quantity)}</td>
                   <td>${formatCurrency(item.buyingPrice)}</td>
                   <td>${formatCurrency(item.sellingPrice)}</td>
                   <td style="font-weight:600;">${formatCurrency(item.buyingPrice * item.quantity)}</td>
@@ -300,7 +340,7 @@ export default function InventoryOrders() {
             <div><span class="total-label">Projected Sales Value:</span> <span class="total-val">${formatCurrency(order.totalSellingValue)}</span></div>
           </div>
 
-          ${order.notes ? `<div style="margin-top:24px; padding:16px; background:#f9fafb; border-radius:8px;"><p style="margin:0 0 4px 0; font-weight:600; font-size:13px; color:#4b5563;">Notes:</p><p style="margin:0; font-size:14px; color:#1f2937;">${order.notes}</p></div>` : ''}
+          ${order.notes ? `<div style="margin-top:24px; padding:16px; background:#f9fafb; border-radius:8px;"><p style="margin:0 0 4px 0; font-weight:600; font-size:13px; color:#4b5563;">Notes:</p><p style="margin:0; font-size:14px; color:#1f2937;">${escapeHtml(order.notes)}</p></div>` : ''}
 
           <div class="footer">
             Duka Profit Inventory Control System
@@ -443,6 +483,7 @@ export default function InventoryOrders() {
                 <input
                   className={styles.searchInput}
                   placeholder="Search by order number or notes..."
+                  aria-label="Search orders"
                   value={searchRef}
                   onChange={e => setSearchRef(e.target.value)}
                 />
@@ -452,6 +493,7 @@ export default function InventoryOrders() {
               <select 
                 className={styles.filterSelect}
                 value={statusFilter}
+                aria-label="Filter by status"
                 onChange={e => setStatusFilter(e.target.value)}
               >
                 <option value="">All Statuses</option>
@@ -465,6 +507,7 @@ export default function InventoryOrders() {
               <select
                 className={styles.filterSelect}
                 value={sortBy}
+                aria-label="Sort orders"
                 onChange={e => setSortBy(e.target.value)}
               >
                 <option value="date_desc">Newest First</option>
@@ -504,8 +547,9 @@ export default function InventoryOrders() {
               <div className={styles.advancedFiltersGrid}>
                 {/* Date From */}
                 <div className={styles.filterGroup}>
-                  <label className={styles.filterLabel}>Date From</label>
+                  <label className={styles.filterLabel} htmlFor="orders-date-from">Date From</label>
                   <input
+                    id="orders-date-from"
                     type="date"
                     className={styles.filterInput}
                     value={dateFrom}
@@ -515,8 +559,9 @@ export default function InventoryOrders() {
 
                 {/* Date To */}
                 <div className={styles.filterGroup}>
-                  <label className={styles.filterLabel}>Date To</label>
+                  <label className={styles.filterLabel} htmlFor="orders-date-to">Date To</label>
                   <input
+                    id="orders-date-to"
                     type="date"
                     className={styles.filterInput}
                     value={dateTo}
@@ -526,8 +571,9 @@ export default function InventoryOrders() {
 
                 {/* Min Cost */}
                 <div className={styles.filterGroup}>
-                  <label className={styles.filterLabel}>Min Cost (RWF)</label>
+                  <label className={styles.filterLabel} htmlFor="orders-min-cost">Min Cost (RWF)</label>
                   <input
+                    id="orders-min-cost"
                     type="number"
                     min="0"
                     placeholder="Min total cost..."
@@ -539,8 +585,9 @@ export default function InventoryOrders() {
 
                 {/* Max Cost */}
                 <div className={styles.filterGroup}>
-                  <label className={styles.filterLabel}>Max Cost (RWF)</label>
+                  <label className={styles.filterLabel} htmlFor="orders-max-cost">Max Cost (RWF)</label>
                   <input
+                    id="orders-max-cost"
                     type="number"
                     min="0"
                     placeholder="Max total cost..."
@@ -552,8 +599,9 @@ export default function InventoryOrders() {
 
                 {/* Product Filter */}
                 <div className={styles.filterGroup} style={{ gridColumn: 'span 2' }}>
-                  <label className={styles.filterLabel}>Contains Product</label>
+                  <label className={styles.filterLabel} htmlFor="orders-product-filter">Contains Product</label>
                   <select
+                    id="orders-product-filter"
                     className={styles.filterSelect}
                     style={{ width: '100%', minWidth: '100%' }}
                     value={productFilter}
@@ -602,6 +650,15 @@ export default function InventoryOrders() {
                   key={order._id} 
                   className={styles.orderCard}
                   onClick={() => setSelectedOrder(order)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedOrder(order);
+                    }
+                  }}
+                  aria-label={`View order ${order.orderNumber}`}
                 >
                   <div className={styles.orderCardHeader}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -650,6 +707,7 @@ export default function InventoryOrders() {
                 <input
                   className={styles.productSearchInput}
                   placeholder="Type product name or barcode to add to replenishment list..."
+                  aria-label="Search products to add"
                   value={searchProduct}
                   onChange={e => setSearchProduct(e.target.value)}
                 />
@@ -661,6 +719,15 @@ export default function InventoryOrders() {
                         key={product._id} 
                         className={styles.searchResultItem}
                         onClick={() => handleAddProduct(product)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleAddProduct(product);
+                          }
+                        }}
+                        aria-label={`Add ${product.productName} to order`}
                       >
                         <div>
                           <p className={styles.searchResultName}>{product.productName}</p>
@@ -703,6 +770,7 @@ export default function InventoryOrders() {
                               className={styles.orderItemInput}
                               value={item.quantity}
                               min="0"
+                              aria-label={`Quantity for ${item.productName}`}
                               onChange={e => {
                                 const val = e.target.value;
                                 handleUpdateItem(index, 'quantity', val === '' ? '' : (parseInt(val, 10) || 0));
@@ -715,6 +783,7 @@ export default function InventoryOrders() {
                               className={styles.orderItemInput}
                               value={item.buyingPrice}
                               min="0"
+                              aria-label={`Buying price for ${item.productName}`}
                               onChange={e => handleUpdateItem(index, 'buyingPrice', parseFloat(e.target.value) || 0)}
                             />
                           </td>
@@ -724,6 +793,7 @@ export default function InventoryOrders() {
                               className={styles.orderItemInput}
                               value={item.sellingPrice}
                               min="0"
+                              aria-label={`Selling price for ${item.productName}`}
                               onChange={e => handleUpdateItem(index, 'sellingPrice', parseFloat(e.target.value) || 0)}
                             />
                           </td>
@@ -732,6 +802,7 @@ export default function InventoryOrders() {
                               type="date"
                               className={styles.orderItemInput}
                               value={item.expiryDate}
+                              aria-label={`Expiry date for ${item.productName}`}
                               onChange={e => handleUpdateItem(index, 'expiryDate', e.target.value)}
                             />
                           </td>
@@ -741,6 +812,7 @@ export default function InventoryOrders() {
                               className="btn btn-ghost btn-icon btn-sm"
                               style={{ color: 'var(--red)' }}
                               onClick={() => handleRemoveItem(index)}
+                              aria-label={`Remove ${item.productName} from order`}
                             >
                               <Trash2 size={16} />
                             </button>
@@ -758,8 +830,9 @@ export default function InventoryOrders() {
               <h2 className={styles.formSectionTitle}>Order Notes & Summary</h2>
               
               <div className="form-group" style={{ marginBottom: 20 }}>
-                <label className="form-label">Notes (Optional)</label>
+                <label className="form-label" htmlFor="order-notes">Notes (Optional)</label>
                 <textarea
+                  id="order-notes"
                   className={styles.notesInput}
                   placeholder="Add notes for this order (e.g. Supplier info, payment status...)"
                   value={notes}
@@ -804,16 +877,16 @@ export default function InventoryOrders() {
       {/* Order Details Modal */}
       {selectedOrder && (
         <div className="modal-overlay" onClick={() => setSelectedOrder(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 700 }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="order-details-title" onClick={e => e.stopPropagation()} style={{ maxWidth: 700 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
-              <h2 style={{ fontSize: 18, fontWeight: 800 }}>
+              <h2 id="order-details-title" style={{ fontSize: 18, fontWeight: 800 }}>
                 Order Details - {selectedOrder.orderNumber}
               </h2>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-ghost btn-icon btn-sm" onClick={() => printOrder(selectedOrder)} title="Print">
+                <button className="btn btn-ghost btn-icon btn-sm" onClick={() => printOrder(selectedOrder)} title="Print" aria-label="Print order">
                   <Printer size={16} />
                 </button>
-                <button className="btn btn-ghost btn-icon btn-sm" onClick={() => setSelectedOrder(null)}>
+                <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setSelectedOrder(null)} aria-label="Close">
                   <X size={18} />
                 </button>
               </div>
@@ -916,20 +989,21 @@ export default function InventoryOrders() {
       {/* Reject Modal */}
       {rejectingOrder && (
         <div className="modal-overlay" onClick={() => setRejectingOrder(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 400 }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="reject-order-title" onClick={e => e.stopPropagation()} style={{ maxWidth: 400 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
-              <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--red)' }}>
+              <h2 id="reject-order-title" style={{ fontSize: 18, fontWeight: 800, color: 'var(--red)' }}>
                 Reject Order - {rejectingOrder.orderNumber}
               </h2>
-              <button className="btn btn-ghost btn-icon" onClick={() => setRejectingOrder(null)}>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setRejectingOrder(null)} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
 
             <form onSubmit={handleRejectOrder}>
               <div className="form-group">
-                <label className="form-label">Rejection Reason</label>
+                <label className="form-label" htmlFor="order-rejection-reason">Rejection Reason</label>
                 <textarea
+                  id="order-rejection-reason"
                   className={styles.rejectTextarea}
                   placeholder="Explain why this order is rejected..."
                   value={rejectionReason}

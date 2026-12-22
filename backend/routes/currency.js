@@ -1,10 +1,17 @@
 const express = require('express');
 const { body, query } = require('express-validator');
 const { protect } = require('../middleware/auth');
+const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
 const exchangeRateService = require('../services/exchangeRateService');
 
 const router = express.Router();
+
+// Tell every open screen of this shop (other tabs, tills, phones) to reload
+// its prices. Best effort: the change itself is already saved.
+const announcePrices = (req) => {
+  req.app.get('io')?.to(`merchant_${req.user._id}`).emit('prices:updated', { at: Date.now() });
+};
 
 // All currency routes require authentication
 router.use(protect);
@@ -44,6 +51,10 @@ router.put('/settings', [
     res.status(400).json({ message: err.message || 'Failed to update currency settings.' });
   }
 });
+
+// Everything below (rates, price review, impact reports) is a Pro feature.
+// The settings endpoints above stay open: Settings uses them on every plan.
+router.use(requireEntitlement(['CURRENCY_PROTECTION', 'CHECKOUT']));
 
 // GET /api/currency/rate/current
 router.get('/rate/current', [
@@ -97,6 +108,7 @@ router.post('/rate', [
       notes: req.body.notes,
     });
 
+    announcePrices(req);
     res.status(201).json(result);
   } catch (err) {
     console.error('Error saving exchange rate:', err);
@@ -153,6 +165,7 @@ router.post('/apply-prices', [
       req.user
     );
 
+    if (result.successCount > 0) announcePrices(req);
     res.json(result);
   } catch (err) {
     console.error('Error applying price approvals:', err);
@@ -199,6 +212,7 @@ router.post('/batch-sync-rates', [
 ], async (req, res) => {
   try {
     const result = await exchangeRateService.reconcileOfflineRates(req.user._id, req.body.rates, req.user);
+    if (result.synced > 0) announcePrices(req);
     res.json(result);
   } catch (err) {
     console.error('Offline rate sync error:', err);

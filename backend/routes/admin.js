@@ -1,4 +1,5 @@
 const express = require("express");
+const escapeRegex = require("../utils/escapeRegex");
 const { protect, adminOnly } = require("../middleware/auth");
 const License = require("../models/License");
 const User = require("../models/User");
@@ -148,11 +149,11 @@ router.get("/licenses", protect, adminOnly, async (req, res) => {
     let query = {};
 
     if (status && status !== "all") {
-      query.status = status;
+      query.status = String(status); // never an operator object from the query string
     }
 
     if (search) {
-      query.key = { $regex: search, $options: "i" };
+      query.key = { $regex: escapeRegex(search), $options: "i" };
     }
 
     const [licenses, total] = await Promise.all([
@@ -193,8 +194,8 @@ router.get("/users", protect, adminOnly, async (req, res) => {
 
     if (search) {
       query.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { email: { $regex: search, $options: "i" } },
+        { name: { $regex: escapeRegex(search), $options: "i" } },
+        { email: { $regex: escapeRegex(search), $options: "i" } },
       ];
     }
 
@@ -273,21 +274,43 @@ router.put("/licenses/:id/status", protect, adminOnly, async (req, res) => {
 // DELETE /api/admin/users/:id - Delete user
 router.delete("/users/:id", protect, adminOnly, async (req, res) => {
   try {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
+    if (String(req.user._id) === req.params.id) {
+      return res.status(400).json({ message: "You cannot delete your own admin account." });
+    }
+
     const user = await User.findByIdAndDelete(req.params.id);
 
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
 
-    // Also delete user's data
-    await Promise.all([
-      Product.deleteMany({ userId: req.params.id }),
-      Sale.deleteMany({ userId: req.params.id }),
-      License.updateMany(
-        { assignedTo: req.params.id },
-        { $unset: { assignedTo: 1 }, status: "active" },
-      ),
-    ]);
+    // Remove the shop's data. Payment records, payment requests and the audit
+    // log are kept: they are the business's financial records.
+    const userId = req.params.id;
+    const shopModels = [
+      "Product", "Sale", "Order", "Transaction", "Category", "UnitType",
+      "DailyReport", "CurrencySettings", "ExchangeRate", "PriceChangeHistory", "Subscription",
+    ];
+    await Promise.all(
+      shopModels.map((name) => require(`../models/${name}`).deleteMany({ userId })),
+    );
+
+    // The account's keys are retired, not returned to the pool: a paid key
+    // that was emailed to the customer must not become redeemable by anyone.
+    await License.updateMany(
+      { assignedTo: userId },
+      { $set: { status: "suspended" } },
+    );
+
+    await AuditLog.create({
+      userId: user._id,
+      adminId: req.user._id,
+      action: "ADMIN_USER_DELETE",
+      metadata: { email: user.email, adminEmail: req.user.email },
+    }).catch(() => {});
 
     res.json({ message: "User and associated data deleted successfully" });
   } catch (err) {
@@ -388,14 +411,14 @@ router.get("/subscriptions", protect, adminOnly, async (req, res) => {
 
     let query = {};
     if (status && status !== "all") {
-      query.status = status;
+      query.status = String(status); // never an operator object from the query string
     }
 
     if (search) {
       const matchingUsers = await User.find({
         $or: [
-          { name: { $regex: search, $options: "i" } },
-          { email: { $regex: search, $options: "i" } },
+          { name: { $regex: escapeRegex(search), $options: "i" } },
+          { email: { $regex: escapeRegex(search), $options: "i" } },
         ],
       }).select("_id");
       query.userId = { $in: matchingUsers.map((u) => u._id) };
@@ -430,7 +453,10 @@ router.get("/subscriptions", protect, adminOnly, async (req, res) => {
 // POST /api/admin/subscriptions/:id/extend - Manually extend a subscription by N days
 router.post("/subscriptions/:id/extend", protect, adminOnly, async (req, res) => {
   try {
-    const { days = 30 } = req.body;
+    const days = parseInt(req.body.days ?? 30, 10);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      return res.status(400).json({ message: "Days must be a whole number from 1 to 3650." });
+    }
     const subscription = await Subscription.findById(req.params.id);
     if (!subscription) {
       return res.status(404).json({ message: "Subscription not found." });
@@ -438,7 +464,7 @@ router.post("/subscriptions/:id/extend", protect, adminOnly, async (req, res) =>
 
     const now = new Date();
     const baseDate = subscription.endDate > now ? subscription.endDate : now;
-    const newEndDate = new Date(baseDate.getTime() + parseInt(days) * 24 * 60 * 60 * 1000);
+    const newEndDate = new Date(baseDate.getTime() + days * 24 * 60 * 60 * 1000);
 
     subscription.endDate = newEndDate;
     subscription.status = "ACTIVE";

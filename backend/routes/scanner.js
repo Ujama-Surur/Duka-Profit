@@ -1,5 +1,6 @@
 const express = require("express");
 const QRCode = require("qrcode");
+const jwt = require("jsonwebtoken");
 const { protect } = require("../middleware/auth");
 
 const router = express.Router();
@@ -31,12 +32,14 @@ router.get("/pairing-qr", protect, async (req, res) => {
     const serverUrl =
       process.env.SERVER_URL || `http://${getLocalIpAddress()}:${port}`;
 
-    // Create pairing data with proper authentication
-    const pairingData = JSON.stringify({
-      userId,
-      timestamp: Date.now(),
-      type: "scanner_pairing",
-    });
+    // Short-lived signed pairing token. The socket server derives the shop
+    // from it, so the QR code no longer exposes (or trusts) a raw user ID.
+    const pairingToken = jwt.sign(
+      { sub: String(userId), typ: "scanner_pairing" },
+      process.env.JWT_SECRET,
+      { expiresIn: "12h" }
+    );
+    const pairingData = JSON.stringify({ token: pairingToken, type: "scanner_pairing" });
 
     // Point to a proper route that serves the RemoteScanner component
     const pairingUrl = `${serverUrl}/#/remote-scanner?data=${encodeURIComponent(pairingData)}`;
@@ -54,32 +57,11 @@ router.get("/pairing-qr", protect, async (req, res) => {
     res.json({
       qrCode,
       pairingUrl,
-      userId,
       instructions:
         "Scan this QR code with a mobile device to set up remote barcode scanner",
     });
   } catch (err) {
     res.status(500).json({ message: "Failed to generate QR code" });
-  }
-});
-
-// Validate pairing (protected - ensures user is authenticated)
-router.post("/validate-pairing", protect, async (req, res) => {
-  try {
-    const { pairingCode } = req.body;
-    const { id: userId } = req.user;
-
-    // In production, you would validate the pairing code against a database
-    // For now, we'll accept any code and associate it with the user
-
-    res.json({
-      valid: true,
-      message: "Pairing validated successfully",
-      deviceId: `device_${userId}_${Date.now()}`,
-      userId,
-    });
-  } catch (err) {
-    res.status(500).json({ message: "Failed to validate pairing" });
   }
 });
 

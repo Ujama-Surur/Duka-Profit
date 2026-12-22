@@ -1,5 +1,5 @@
-name,price,barcode,quantity,expiryDate
-Rice 1kg,1800,100100100001,30,
-Milk 500ml,900,100100100002,20,2026-12-31
-Sugar 1kg,1500,100100100003,25,
-Bread Large,700,,40,2026-06-01
+name,price,cost,barcode,quantity,expiryDate
+Rice 1kg,1800,1260,100100100001,30,
+Milk 500ml,900,630,100100100002,20,2026-12-31
+Sugar 1kg,1500,1050,100100100003,25,
+Bread Large,700,490,,40,2026-06-01

@@ -16,7 +16,11 @@ module.exports = {
         PORT: 5000,
         // The PM2 process will automatically look for backend/.env or root .env
         // But you can also set specific fallback variables here
-        ALLOW_PORT_RETRY: "false"
+        ALLOW_PORT_RETRY: "false",
+        // nginx sits in front of the API (one hop). Without this every request
+        // appears to come from 127.0.0.1, so 10 failed logins anywhere lock
+        // every shop out of login for 15 minutes.
+        TRUST_PROXY: "1"
       }
     }
   ]

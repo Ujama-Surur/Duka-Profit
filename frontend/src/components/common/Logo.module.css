@@ -1,45 +1,32 @@
 .logo {
-  display: flex;
+  --mark-size: 44px;
+  --name-size: 22px;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(var(--mark-size) * 0.25);
 }
 
-.logoIcon {
-  line-height: 1;
+.mark {
+  width: var(--mark-size);
+  height: var(--mark-size);
+  flex-shrink: 0;
+  display: block;
 }
 
 .logoText {
   font-family: var(--font-display);
+  font-size: var(--name-size);
   font-weight: 800;
-  color: var(--green-primary);
+  letter-spacing: -0.03em;
+  word-spacing: 0.08em;
+  line-height: 1;
+  white-space: nowrap;
+  color: #103B3A;
 }
 
-.logoImage {
-  width: auto;
-  object-fit: contain;
-  display: block;
-}
+.onDark .logoText { color: #fff; }
 
-/* Size Presets */
-
-.small .logoImage {
-  height: 40px;
-}
-.small .logoText {
-  font-size: 16px;
-}
-
-.medium .logoImage {
-  height: 80px;
-}
-.medium .logoText {
-  font-size: 20px;
-}
-
-.large .logoImage {
-  height: 160px;
-}
-.large .logoText {
-  font-size: 24px;
-}
-
+/* Size presets */
+.small { --mark-size: 36px; --name-size: 18px; }
+.medium { --mark-size: 44px; --name-size: 22px; }
+.large { --mark-size: 56px; --name-size: 28px; }

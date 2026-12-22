@@ -19,6 +19,8 @@ import {
   Clock
 } from 'lucide-react';
 import api, { formatCurrency, offlineData } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import styles from './Products.module.css';
 
 export default function PriceReview() {
@@ -45,6 +47,9 @@ export default function PriceReview() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(() => loadData());
 
   const loadData = async () => {
     setLoading(true);
@@ -214,7 +219,7 @@ export default function PriceReview() {
             )}
           </h1>
           <p style={{ fontSize: '13.5px', color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Exchange rate changes have affected your stock replacement costs. Review and approve suggested prices.
+            Selling prices move with the exchange rate automatically. These products still need a decision: the price is close to or below cost.
           </p>
         </div>
 
@@ -285,7 +290,7 @@ export default function PriceReview() {
             <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
               {belowReplacementCount > 0
                 ? `Selling below replacement cost means selling each unit results in cash shortfall when restocking.`
-                : `All products meet your target replacement margin.`}
+                : `No product is priced below its replacement cost.`}
             </div>
           </div>
         </div>
@@ -448,12 +453,12 @@ export default function PriceReview() {
 
                     {/* Current Customer Selling Price */}
                     <td style={{ padding: '14px 16px', fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-                      {formatCurrency(p.sellingPrice, sellingCurrency)}
+                      <DualPrice amount={p.sellingPrice} rateInfo={rateInfo} />
                     </td>
 
                     {/* Replacement Cost Today */}
                     <td style={{ padding: '14px 16px', fontWeight: 800, color: p.isBelowReplacementCost ? '#DC2626' : 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>
-                      {formatCurrency(p.currentReplacementCost, sellingCurrency)}
+                      {p.currentReplacementCost > 0 ? <DualPrice amount={p.currentReplacementCost} rateInfo={rateInfo} /> : '—'}
                     </td>
 
                     {/* Suggested Selling Price (with Inline Edit) */}
@@ -480,7 +485,7 @@ export default function PriceReview() {
                       ) : (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <span style={{ fontWeight: 800, color: 'var(--green-primary)', fontFamily: 'var(--font-mono)' }}>
-                            {formatCurrency(effectiveSuggested, sellingCurrency)}
+                            <DualPrice amount={effectiveSuggested} rateInfo={rateInfo} />
                           </span>
                           <button
                             type="button"
@@ -508,7 +513,7 @@ export default function PriceReview() {
                       ) : (
                         <div>
                           <span className="badge badge-yellow" style={{ fontSize: '11px', fontWeight: 700 }}>
-                            Rate Linked
+                            {p.currentReplacementCost > 0 ? 'Low margin' : 'Price kept: near cost'}
                           </span>
                           <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
                             Margin: +{p.targetMargin || 15}%

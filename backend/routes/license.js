@@ -1,4 +1,5 @@
 const express = require("express");
+const rateLimit = require("express-rate-limit");
 const { body } = require("express-validator");
 const License = require("../models/License");
 const { protect, adminOnly } = require("../middleware/auth");
@@ -8,9 +9,20 @@ const { activateLicense } = require("../controllers/licenseController");
 
 const router = express.Router();
 
+// The two public endpoints accept a license key from anyone: throttle them so
+// keys can't be guessed by brute force.
+const licenseKeyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: parseInt(process.env.LICENSE_RATE_LIMIT_MAX, 10) || 20,
+  message: { valid: false, success: false, message: "Too many license attempts. Please try again in 15 minutes." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // POST /api/license/verify  — public endpoint for pre-registration check
 router.post(
   "/verify",
+  licenseKeyLimiter,
   [
     body("key").trim().notEmpty().withMessage("License key is required"),
     validate,
@@ -65,9 +77,11 @@ router.post(
 // POST /api/license/activate — activate a license on a device
 router.post(
   "/activate",
+  licenseKeyLimiter,
   [
     body("key").trim().notEmpty().withMessage("License key is required"),
     body("machineId").trim().notEmpty().withMessage("machineId is required"),
+    body("previousMachineId").optional().isString().trim().isLength({ max: 200 }),
     validate,
   ],
   activateLicense,
@@ -230,7 +244,7 @@ router.post(
 
 // Admin: seed a new license (for development/testing only)
 if (process.env.NODE_ENV === "development") {
-  router.post("/seed", async (req, res) => {
+  router.post("/seed", protect, adminOnly, async (req, res) => {
     try {
       const { key, type = "standard" } = req.body;
       const license = await License.create({ key: key.toUpperCase(), type });

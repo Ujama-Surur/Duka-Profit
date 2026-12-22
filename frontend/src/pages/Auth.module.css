@@ -7,8 +7,11 @@
 
 .authCard {
   width: 100%;
-  max-width: 460px;
-  padding: 48px 40px;
+  max-width: 480px;
+  padding: 48px 56px;
+  justify-content: center;
+  min-height: 100vh;
+  overflow-y: auto;
   background: white;
   display: flex;
   flex-direction: column;
@@ -35,7 +38,8 @@
 }
 
 .authHeader h1 {
-  font-size: 28px;
+  font-size: 26px;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
 
@@ -52,7 +56,7 @@
 }
 
 .form input.error {
-  border-color: #EF4444;
+  border-color: var(--danger-500);
 }
 
 .authFooter {
@@ -81,67 +85,96 @@
   border: 1px solid #FDE68A;
 }
 
-/* Decorative panel */
+/* Showcase panel (components/AuthShowcase.jsx) */
 .authDecor {
   flex: 1;
-  background: linear-gradient(135deg, var(--green-primary) 0%, var(--green-dark) 60%, #0D4023 100%);
+  background: var(--ink-900);
+  color: var(--ink-text);
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
   overflow: hidden;
+  padding: 48px;
 }
 
 .decorBg {
   position: absolute;
   inset: 0;
   background-image:
-    radial-gradient(circle at 20% 20%, rgba(134,239,172,0.15) 0%, transparent 50%),
-    radial-gradient(circle at 80% 80%, rgba(250,204,21,0.1) 0%, transparent 50%);
+    radial-gradient(600px circle at 85% 10%, rgba(16, 185, 129, 0.22), transparent 60%),
+    radial-gradient(500px circle at 10% 95%, rgba(245, 158, 11, 0.12), transparent 60%),
+    linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+  background-size: auto, auto, 32px 32px, 32px 32px;
+  mask-image: radial-gradient(ellipse at center, #000 55%, transparent 100%);
 }
 
-.decorCard {
-  background: rgba(255,255,255,0.1);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(255,255,255,0.2);
-  border-radius: var(--radius-xl);
-  padding: 32px 40px;
-  text-align: center;
-  position: relative;
-  z-index: 1;
+.showcase { position: relative; z-index: 1; max-width: 460px; width: 100%; }
+
+.eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--brand-300);
+}
+.showcaseTitle {
+  color: #fff;
+  font-size: 34px;
+  font-weight: 750;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  margin-top: 10px;
 }
 
-.decorAmount {
-  display: block;
+.previewCard {
+  margin-top: 28px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 16px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 40px -20px rgba(0, 0, 0, 0.6);
+}
+.previewTop { display: flex; justify-content: space-between; align-items: center; }
+.previewLabel { font-size: 13px; color: var(--ink-text); }
+.previewChange {
+  font-size: 11.5px; font-weight: 700; color: var(--brand-300);
+  background: rgba(16, 185, 129, 0.14); padding: 2px 8px; border-radius: 999px;
+}
+.previewValue {
   font-family: var(--font-display);
-  font-size: 42px;
-  font-weight: 800;
-  color: var(--yellow-primary);
-  line-height: 1.2;
+  font-size: 32px; font-weight: 750; color: #fff; letter-spacing: -0.02em;
+  margin-top: 6px; font-variant-numeric: tabular-nums;
+}
+.previewValue span { font-size: 14px; color: var(--ink-text-dim); margin-left: 6px; font-weight: 600; }
+.previewBars { display: flex; align-items: flex-end; gap: 8px; height: 64px; margin-top: 14px; }
+.previewBars span {
+  flex: 1; border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(180deg, var(--brand-500), rgba(16, 185, 129, 0.25));
+}
+.previewBars span:last-child { background: linear-gradient(180deg, #FBBF24, rgba(245, 158, 11, 0.3)); }
+.previewSale {
+  display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08); font-size: 13px; color: var(--ink-text);
+}
+.previewSale strong { margin-left: auto; color: var(--brand-300); font-variant-numeric: tabular-nums; }
+.previewSaleIcon {
+  width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center;
+  background: rgba(255, 255, 255, 0.07); color: #fff;
 }
 
-.decorLabel {
-  display: block;
-  color: rgba(255,255,255,0.8);
-  font-size: 16px;
-  margin-top: 8px;
+.points { list-style: none; margin-top: 28px; display: grid; gap: 16px; }
+.points li { display: flex; gap: 12px; align-items: flex-start; }
+.points strong { color: #fff; font-size: 14px; font-weight: 650; }
+.points p { font-size: 13.5px; color: var(--ink-text); margin-top: 2px; line-height: 1.5; }
+.pointIcon {
+  width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center;
+  background: rgba(16, 185, 129, 0.14); color: var(--brand-300);
 }
 
-.decorDots {
-  display: flex;
-  gap: 6px;
-  justify-content: center;
-  margin-top: 20px;
-}
-
-/* Three decorative dots */
-.decorCard::after {
-  content: '● ● ●';
-  display: block;
-  color: rgba(255,255,255,0.3);
-  font-size: 10px;
-  letter-spacing: 6px;
-  margin-top: 20px;
+@media (max-width: 1100px) {
+  .previewCard { display: none; }
 }
 
 @media (max-width: 768px) {

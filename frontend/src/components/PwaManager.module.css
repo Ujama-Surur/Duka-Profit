@@ -1,0 +1,118 @@
+.stack {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: var(--z-toast, 1000);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(400px, calc(100vw - 24px));
+  pointer-events: none;
+}
+
+.card {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 14px;
+  background: var(--gray-0, #fff);
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-lg, 0 10px 30px rgba(0, 0, 0, 0.12));
+  animation: rise 0.25s ease-out;
+}
+
+.icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--brand-50, #ecfdf5);
+  color: var(--brand-700, #047857);
+}
+
+.appIcon {
+  flex: none;
+  border-radius: 10px;
+}
+
+.body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--gray-600, #4b5563);
+}
+
+.body strong {
+  font-size: 14px;
+  color: var(--gray-900, #111827);
+}
+
+.inlineIcon {
+  vertical-align: -2px;
+}
+
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.actions :global(.btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--gray-500, #6b7280);
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--gray-100, #f3f4f6);
+  color: var(--gray-900, #111827);
+}
+
+.close:focus-visible {
+  outline: 2px solid var(--brand-500, #10b981);
+  outline-offset: 2px;
+}
+
+@media (max-width: 768px) {
+  .stack {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  /* Inside the app, sit above the bottom tab bar */
+  :global(body[data-tabbar]) .stack {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card { animation: none; }
+}

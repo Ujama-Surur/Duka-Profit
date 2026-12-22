@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import api from '../utils/api';
-import { offlineData } from '../utils/api-enhanced';
+import { offlineData, syncPendingOperations } from '../utils/api';
 
 const AuthContext = createContext(null);
 
@@ -49,6 +49,38 @@ export function AuthProvider({ children }) {
     initAuth();
   }, [refreshUser]);
 
+  // Upload offline sales whenever someone is signed in: at app start, right
+  // after sign-in, and every 2 minutes while online. Waiting only for the
+  // browser's "online" event left sales stuck on the device after a restart.
+  // syncPendingOperations is single-flight, so overlapping calls are safe.
+  const userId = user?._id || user?.id || null;
+  useEffect(() => {
+    if (!userId) return undefined;
+    const trySync = () => {
+      if (navigator.onLine) syncPendingOperations().catch(() => {});
+    };
+    trySync();
+    const timer = setInterval(trySync, 2 * 60 * 1000);
+
+    // Amounts are labelled with the shop's selling currency. It used to be
+    // restored only when the Settings page opened, so after signing in again
+    // every amount showed RWF.
+    api.get('/currency/settings')
+      .then(({ data }) => {
+        if (data?.sellingCurrency) localStorage.setItem('duka_selling_currency', data.sellingCurrency);
+      })
+      .catch(() => {});
+    return () => clearInterval(timer);
+  }, [userId]);
+
+  // The API layer signals an expired/invalid token; drop the in-memory user
+  // so route guards send the user to /login instead of looping.
+  useEffect(() => {
+    const onUnauthorized = () => setUser(null);
+    window.addEventListener('duka:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('duka:unauthorized', onUnauthorized);
+  }, []);
+
   const login = useCallback(async (email, password) => {
     const { data } = await api.post('/auth/login', { email, password });
     localStorage.setItem('duka_token', data.token);
@@ -73,11 +105,30 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
-  const logout = useCallback(() => {
+  // Returns { loggedOut, pending }. With sales still waiting to sync it does
+  // not log out unless called with { force: true }; the caller asks the user.
+  // Unsynced sales are never deleted: they stay queued under this account and
+  // upload the next time it signs in on this device.
+  const logout = useCallback(async ({ force = false } = {}) => {
+    let userId = null;
+    try {
+      const stored = JSON.parse(localStorage.getItem('duka_user') || 'null');
+      userId = stored?._id || stored?.id || null;
+    } catch { /* ignore */ }
+
+    if (userId && navigator.onLine) {
+      try { await syncPendingOperations(); } catch { /* keep queue */ }
+    }
+    const pending = userId ? await offlineData.countPendingFor(userId) : 0;
+    if (pending > 0 && !force) return { loggedOut: false, pending };
+
     localStorage.removeItem('duka_token');
     localStorage.removeItem('duka_user');
-    offlineData.clearAll();
+    // Don't leak the previous user's currency to the next user on this device
+    localStorage.removeItem('duka_selling_currency');
+    await offlineData.clearCache();
     setUser(null);
+    return { loggedOut: true, pending };
   }, []);
 
   const updateUser = useCallback((updates) => {
@@ -105,11 +156,14 @@ export function AuthProvider({ children }) {
     [user]
   );
 
+  // "Active subscription" means a PAID plan. The free plan is also reported as
+  // isEntitled/ACTIVE by the API, so key off the premium CHECKOUT entitlement
+  // (the same check the backend enforces) rather than the status.
+  const paidEntitlements = user?.subscription?.entitlements || user?.entitlements || [];
   const isSubscriptionActive = Boolean(
     user?.role === 'admin' ||
       user?.licenseStatus === 'active' ||
-      user?.subscription?.isEntitled ||
-      user?.subscriptionStatus === 'ACTIVE'
+      (user?.subscription?.isEntitled !== false && paidEntitlements.includes('CHECKOUT'))
   );
 
   return (

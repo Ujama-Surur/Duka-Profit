@@ -309,3 +309,30 @@ describe('Currency Protection & Dynamic Pricing Core Logic', () => {
     });
   });
 });
+
+describe('Suggested selling prices never round below cost', () => {
+  const { roundPriceUp, marginOrDefault } = require('../services/exchangeRateService');
+
+  test('rounds up to the step instead of to the nearest step', () => {
+    assert.equal(roundPriceUp(1495, '1000'), 2000); // nearest would be 1000, below a 1300 cost
+    assert.equal(roundPriceUp(34200, '500'), 34500);
+    assert.equal(roundPriceUp(141.8, '5'), 145);
+  });
+
+  test('keeps exact multiples and cents', () => {
+    assert.equal(roundPriceUp(1500, '1000'), 2000);
+    assert.equal(roundPriceUp(2000, '1000'), 2000);
+    assert.equal(roundPriceUp(1500.0000001, '500'), 1500);
+    assert.equal(roundPriceUp(150.45, 'none'), 150.45);
+    assert.equal(roundPriceUp('invalid'), 0);
+  });
+
+  test('a 0% margin stays 0%; only a missing margin defaults to 15%', () => {
+    assert.equal(marginOrDefault(0), 0);
+    assert.equal(marginOrDefault('0'), 0);
+    assert.equal(marginOrDefault(undefined), 15);
+    assert.equal(marginOrDefault(''), 15);
+    assert.equal(marginOrDefault(null), 15);
+    assert.equal(marginOrDefault('22.5'), 22.5);
+  });
+});

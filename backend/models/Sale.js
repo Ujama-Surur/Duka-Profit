@@ -30,6 +30,9 @@ const saleSchema = new mongoose.Schema({
       required: true,
     },
     productName: String,
+    // Snapshot at sale time so category / unit breakdowns stay correct
+    category: String,
+    unitType: String,
     quantity: {
       type: Number,
       required: true,
@@ -87,6 +90,11 @@ const saleSchema = new mongoose.Schema({
     sparse: true,
     trim: true,
   },
+  // Voiding keeps the sale for the audit trail instead of deleting it.
+  // Voided sales are hidden from every query unless includeVoided is set.
+  voidedAt: { type: Date, default: null },
+  voidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  voidReason: { type: String, trim: true, maxlength: 200, default: undefined },
 }, {
   timestamps: true,
   toJSON: { virtuals: true },
@@ -103,8 +111,26 @@ saleSchema.index(
   }
 );
 
+// Hide voided sales from reads unless the query opts in with
+// .setOptions({ includeVoided: true }). Deletes are not filtered (removing an
+// account removes all of its sales).
+function excludeVoided() {
+  if (this.getOptions().includeVoided) return;
+  const filter = this.getFilter();
+  if (!Object.prototype.hasOwnProperty.call(filter, 'voidedAt')) {
+    this.where({ voidedAt: null });
+  }
+}
+saleSchema.pre(['find', 'findOne', 'countDocuments', 'findOneAndUpdate', 'updateOne', 'updateMany'], excludeVoided);
+saleSchema.pre('aggregate', function () {
+  if (this.options && this.options.includeVoided) return;
+  const first = this.pipeline()[0];
+  if (first && first.$match && Object.prototype.hasOwnProperty.call(first.$match, 'voidedAt')) return;
+  this.pipeline().unshift({ $match: { voidedAt: null } });
+});
+
 // Pre-save: auto-calculate profit and revenue for single-item sales
-saleSchema.pre('save', function (next) {
+saleSchema.pre('save', function () {
   if (this.items && this.items.length > 0) {
     // Multi-item checkout - totals already calculated
     if (!this.profit) this.profit = this.totalProfit || 0;
@@ -114,7 +140,6 @@ saleSchema.pre('save', function (next) {
     this.profit = (this.sellingPriceSnapshot - this.costPriceSnapshot) * this.quantity;
     this.revenue = this.sellingPriceSnapshot * this.quantity;
   }
-  next();
 });
 
 module.exports = mongoose.model('Sale', saleSchema);

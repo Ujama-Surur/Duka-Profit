@@ -3,7 +3,9 @@ import toast from "react-hot-toast";
 import { useTranslation } from "react-i18next";
 import BarcodeScanner from "../components/BarcodeScanner";
 import api, { formatCurrency, offlineData } from "../utils/api";
-import { SUPPORTED_CURRENCIES, calculateReplacementCost, calculateSuggestedSellingPrice } from "../utils/currencyUtils";
+import { SUPPORTED_CURRENCIES, formatForeign, calculateReplacementCost, calculateSuggestedSellingPrice } from "../utils/currencyUtils";
+import DualPrice from "../components/DualPrice";
+import { useExchangeRate, useOnPricesUpdated } from "../utils/livePrices";
 import styles from "./Products.module.css";
 import { 
   Package, Search, Trash2, Save, Utensils, Smartphone, Shirt, Home, 
@@ -78,6 +80,18 @@ export default function Products() {
     }
   }, [showModal, confirmDelete, showScanner]);
 
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(async () => {
+    loadCurrencyInfo();
+    const fresh = await loadProducts();
+    const current = editItem && fresh?.find((p) => p._id === editItem._id);
+    if (!current || current.sellingPrice === editItem.sellingPrice) return;
+    // An open edit form shows the new price, unless the price is being edited
+    const before = editItem.sellingPrice ? editItem.sellingPrice.toString() : "";
+    setEditItem((prev) => (prev?._id === current._id ? { ...prev, sellingPrice: current.sellingPrice } : prev));
+    setForm((prev) => (prev.sellingPrice === before ? { ...prev, sellingPrice: current.sellingPrice.toString() } : prev));
+  });
+
   const loadCurrencyInfo = async () => {
     try {
       const [settingsRes, rateRes] = await Promise.all([
@@ -150,6 +164,7 @@ export default function Products() {
       const { data } = await api.get("/products");
       setProducts(data);
       await offlineData.set("products", data);
+      return data;
     } catch {
       const cached = await offlineData.get("products");
       if (cached) setProducts(cached);
@@ -343,21 +358,38 @@ export default function Products() {
       };
 
       if (editItem) {
+        // Tell the server which stock value the form started from, so it only
+        // applies the change the user made and keeps sales made meanwhile.
+        payload.stockBefore = editItem.stock ?? editItem.quantity ?? 0;
+        // Only send a price that was actually edited, so saving an old form
+        // cannot undo a price that moved with the exchange rate meanwhile
+        if (payload.sellingPrice === (editItem.sellingPrice || 0)) delete payload.sellingPrice;
         const { data } = await api.put(`/products/${editItem._id}`, payload);
-        setProducts((prev) =>
-          prev.map((p) => (p._id === editItem._id ? data : p)),
-        );
+        const next = products.map((p) => (p._id === editItem._id ? data : p));
+        setProducts(next);
+        await offlineData.set("products", next);
         toast.success("Product updated!");
       } else {
         const { data } = await api.post("/products", payload);
-        setProducts((prev) => [data, ...prev]);
+        const next = [data, ...products];
+        setProducts(next);
+        await offlineData.set("products", next);
         toast.success("Product added!");
       }
       closeModal();
-      await offlineData.set("products", products);
     } catch (err) {
-      if (!navigator.onLine) {
-        toast("Saved offline — will sync when connected", { icon: <WifiOff size={16} /> });
+      if (!err.response) {
+        // Product changes are not queued offline: say so and keep the form
+        // open so nothing typed is lost (this used to claim "saved offline"
+        // and close the form, silently discarding the change).
+        toast.error("No connection: the product was not saved. Try again when you're back online.", {
+          icon: <WifiOff size={16} />,
+          duration: 6000,
+        });
+      } else if (err.response?.status === 409 && err.response.data?.code === 'STOCK_CHANGED') {
+        const fresh = err.response.data.product;
+        if (fresh) setProducts((prev) => prev.map((p) => (p._id === fresh._id ? fresh : p)));
+        toast.error(err.response.data.message, { duration: 6000 });
         closeModal();
       } else {
         toast.error(err.response?.data?.message || "Failed to save");
@@ -509,6 +541,7 @@ export default function Products() {
           <input
             className={styles.searchInput}
             placeholder="Search by product name, barcode, or category..."
+            aria-label="Search products"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -632,6 +665,7 @@ export default function Products() {
                         className="btn btn-ghost btn-icon btn-sm"
                         onClick={() => openEdit(product)}
                         title="Edit product"
+                        aria-label={`Edit product ${product.productName}`}
                       >
                         <Pencil size={15} />
                       </button>
@@ -639,6 +673,7 @@ export default function Products() {
                         className="btn btn-ghost btn-icon btn-sm"
                         onClick={() => setConfirmDelete(product)}
                         title="Delete product"
+                        aria-label={`Delete product ${product.productName}`}
                         style={{ color: '#EF4444' }}
                       >
                         <Trash2 size={15} />
@@ -653,7 +688,7 @@ export default function Products() {
                 </h3>
 
                 {/* Below Replacement Cost Alert */}
-                {(product.isBelowReplacementCost || (product.currentReplacementCost && product.sellingPrice < product.currentReplacementCost)) && (
+                {(product.isBelowReplacementCost || (product.currentReplacementCost > 0 && product.sellingPrice < product.currentReplacementCost)) && (
                   <div style={{
                     marginTop: 6,
                     marginBottom: 6,
@@ -701,7 +736,7 @@ export default function Products() {
                     </span>
                     <span className={styles.priceValue}>{formatCurrency(product.costPrice || 0)}</span>
                   </div>
-                  {product.currentReplacementCost && product.pricingMode && product.pricingMode !== 'fixed' && (
+                  {product.currentReplacementCost > 0 && product.pricingMode && product.pricingMode !== 'fixed' && (
                     <>
                       <span className={styles.priceDivider}>/</span>
                       <div className={styles.priceItem}>
@@ -716,7 +751,7 @@ export default function Products() {
                   <div className={styles.priceItem}>
                     <span className={styles.priceLabel} style={{ color: 'var(--green-primary)' }}>Selling Price</span>
                     <span className={styles.priceValue} style={{ color: 'var(--green-primary)', fontSize: '15px' }}>
-                      {formatCurrency(product.sellingPrice || 0)}
+                      <DualPrice amount={product.sellingPrice || 0} rateInfo={rateInfo} />
                     </span>
                   </div>
                 </div>
@@ -837,8 +872,9 @@ export default function Products() {
               {/* Category & Unit Type (2 Columns) */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div className="form-group">
-                  <label className="form-label">{t("category")}</label>
+                  <label className="form-label" htmlFor="product-category">{t("category")}</label>
                   <select
+                    id="product-category"
                     className="form-input"
                     value={form.category}
                     onChange={(e) =>
@@ -857,8 +893,9 @@ export default function Products() {
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Unit Type</label>
+                  <label className="form-label" htmlFor="product-unit-type">Unit Type</label>
                   <select
+                    id="product-unit-type"
                     className="form-input"
                     value={form.unitType}
                     onChange={(e) =>
@@ -922,6 +959,11 @@ export default function Products() {
                       }))
                     }
                   />
+                  {rateInfo && parseFloat(form.sellingPrice) > 0 && (
+                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      ≈ {formatForeign(parseFloat(form.sellingPrice) / rateInfo.rate, rateInfo.foreign)}
+                    </span>
+                  )}
                   {errors.sellingPrice && (
                     <span className="form-error" role="alert">{errors.sellingPrice}</span>
                   )}
@@ -939,7 +981,7 @@ export default function Products() {
                 gap: '12px'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <label className="form-label" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                  <label className="form-label" htmlFor="product-pricing-mode" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
                     <ShieldAlert size={16} color="var(--green-primary)" />
                     Pricing Strategy & Currency Protection
                   </label>
@@ -950,11 +992,12 @@ export default function Products() {
 
                 <div className="form-group" style={{ margin: 0 }}>
                   <select
+                    id="product-pricing-mode"
                     className="form-input"
                     value={form.pricingMode || 'fixed'}
                     onChange={(e) => setForm(prev => ({ ...prev, pricingMode: e.target.value }))}
                   >
-                    <option value="fixed">Fixed Price (Manual pricing in {currencySettings?.sellingCurrency || 'Local Currency'})</option>
+                    <option value="fixed">Fixed Price (You set it in {currencySettings?.sellingCurrency || 'local currency'}; it moves with the exchange rate)</option>
                     <option value="currency_linked">Currency-Linked (Auto-recalculates cost & suggested price via exchange rate)</option>
                     <option value="replacement_protected">Replacement-Protected (Alerts when price drops below replacement cost)</option>
                   </select>
@@ -964,8 +1007,9 @@ export default function Products() {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                       <div className="form-group" style={{ margin: 0 }}>
-                        <label className="form-label" style={{ fontSize: '12px' }}>Purchase Currency</label>
+                        <label className="form-label" htmlFor="product-purchase-currency" style={{ fontSize: '12px' }}>Purchase Currency</label>
                         <select
+                          id="product-purchase-currency"
                           className="form-input"
                           value={form.currency || 'USD'}
                           onChange={(e) => setForm(prev => ({ ...prev, currency: e.target.value }))}
@@ -977,8 +1021,9 @@ export default function Products() {
                       </div>
 
                       <div className="form-group" style={{ margin: 0 }}>
-                        <label className="form-label" style={{ fontSize: '12px' }}>Base Cost ({form.currency || 'USD'})</label>
+                        <label className="form-label" htmlFor="product-base-cost" style={{ fontSize: '12px' }}>Base Cost ({form.currency || 'USD'})</label>
                         <input
+                          id="product-base-cost"
                           type="number"
                           step="any"
                           min="0"
@@ -1002,10 +1047,11 @@ export default function Products() {
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                       <div className="form-group" style={{ margin: 0 }}>
-                        <label className="form-label" style={{ fontSize: '12px' }}>
+                        <label className="form-label" htmlFor="product-purchase-rate" style={{ fontSize: '12px' }}>
                           Purchase Exchange Rate ({currencySettings?.sellingCurrency || 'Local'}/{form.currency || 'USD'})
                         </label>
                         <input
+                          id="product-purchase-rate"
                           type="number"
                           step="any"
                           min="0"
@@ -1027,8 +1073,9 @@ export default function Products() {
                       </div>
 
                       <div className="form-group" style={{ margin: 0 }}>
-                        <label className="form-label" style={{ fontSize: '12px' }}>Target Margin %</label>
+                        <label className="form-label" htmlFor="product-target-margin" style={{ fontSize: '12px' }}>Target Margin %</label>
                         <input
+                          id="product-target-margin"
                           type="number"
                           step="1"
                           min="0"

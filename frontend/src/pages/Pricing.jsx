@@ -186,11 +186,14 @@ export default function Pricing() {
     toast.success(`${label} copied!`);
   };
 
-  // Default fallback instructions
-  const momoCode = instructions?.momo?.code || '055123';
-  const momoName = instructions?.momo?.accountName || 'DUKA PROFIT LTD';
-  const airtelNumber = instructions?.airtel?.phone || '+250730000000';
-  const airtelName = instructions?.airtel?.accountName || 'DUKA PROFIT LTD';
+  // Only show payment details the server sent. Never fall back to placeholder
+  // numbers: customers would send real money to whoever owns them.
+  // MTN is either a merchant Pay Code or a phone number
+  const momoIsPhone = !instructions?.momo?.code;
+  const momoTarget = instructions?.momo?.code || instructions?.momo?.phone;
+  const momoName = instructions?.momo?.accountName;
+  const airtelNumber = instructions?.airtel?.phone;
+  const airtelName = instructions?.airtel?.accountName;
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '40px 20px', fontFamily: 'var(--font-display)' }}>
@@ -465,19 +468,25 @@ export default function Pricing() {
               </p>
 
               {/* Instructions Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '12px' }}>
+              {!momoTarget && !airtelNumber && (
+                <div role="alert" style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', padding: '10px', borderRadius: '8px', fontSize: '13px', marginBottom: '12px' }}>
+                  Mobile Money payment is not available right now. Please contact support to upgrade.
+                </div>
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: momoTarget && airtelNumber ? '1fr 1fr' : '1fr', gap: '10px', marginBottom: '12px' }}>
                 {/* MTN MoMo Box */}
+                {momoTarget && (
                 <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', padding: '10px', borderRadius: '8px' }}>
                   <div style={{ fontWeight: 800, fontSize: '12px', color: '#B45309', marginBottom: '4px' }}>
                     MTN Mobile Money
                   </div>
                   <div style={{ fontSize: '12px', color: '#78350F' }}>
-                    Pay Code: <strong style={{ fontSize: '14px' }}>{momoCode}</strong>
+                    {momoIsPhone ? 'Number' : 'Pay Code'}: <strong style={{ fontSize: '14px' }}>{momoTarget}</strong>
                   </div>
                   <div style={{ fontSize: '11px', color: '#92400E' }}>{momoName}</div>
                   <button
                     type="button"
-                    onClick={() => copyToClipboard(momoCode, 'MoMo Pay Code')}
+                    onClick={() => copyToClipboard(momoTarget, momoIsPhone ? 'MoMo number' : 'MoMo Pay Code')}
                     style={{
                       background: 'none',
                       border: 'none',
@@ -492,11 +501,13 @@ export default function Pricing() {
                       gap: '4px',
                     }}
                   >
-                    <Copy size={11} /> Copy Code
+                    <Copy size={11} /> {momoIsPhone ? 'Copy Number' : 'Copy Code'}
                   </button>
                 </div>
+                )}
 
                 {/* Airtel Money Box */}
+                {airtelNumber && (
                 <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', padding: '10px', borderRadius: '8px' }}>
                   <div style={{ fontWeight: 800, fontSize: '12px', color: '#1D4ED8', marginBottom: '4px' }}>
                     Airtel Money
@@ -525,6 +536,7 @@ export default function Pricing() {
                     <Copy size={11} /> Copy Number
                   </button>
                 </div>
+                )}
               </div>
 
               {/* Payment Reference Banner */}

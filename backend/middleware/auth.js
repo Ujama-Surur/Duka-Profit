@@ -24,6 +24,12 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ message: 'Account has been deactivated.' });
     }
 
+    // Tokens issued before the password was last changed or reset are dead,
+    // so a stolen token stops working once the owner changes the password.
+    if (user.passwordChangedAt && decoded.iat * 1000 < user.passwordChangedAt.getTime()) {
+      return res.status(401).json({ message: 'Session expired. Please login again.' });
+    }
+
     if (user.licenseStatus === 'suspended') {
       return res.status(403).json({ message: 'License suspended. Please contact support.' });
     }
@@ -43,7 +49,8 @@ const protect = async (req, res, next) => {
 
 const adminOnly = async (req, res, next) => {
   try {
-    if (req.user.role !== 'admin' && req.user.email !== process.env.ADMIN_EMAIL) {
+    // Role is the only source of admin rights (no email-based bypass)
+    if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Access denied. Admin privileges required.' });
     }
     next();

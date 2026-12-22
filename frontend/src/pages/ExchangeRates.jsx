@@ -16,6 +16,8 @@ import {
   DollarSign
 } from 'lucide-react';
 import api, { formatDate, formatTime, offlineData } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { announcePricesUpdated, useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 
 export default function ExchangeRates() {
   const navigate = useNavigate();
@@ -29,9 +31,13 @@ export default function ExchangeRates() {
   const [notesInput, setNotesInput] = useState('');
   const [savingRate, setSavingRate] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [products, setProducts] = useState([]);
+  const [productSearch, setProductSearch] = useState('');
+  const rateInfo = useExchangeRate();
 
   useEffect(() => {
     loadData();
+    loadProducts();
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
     window.addEventListener('online', handleOnline);
@@ -41,6 +47,22 @@ export default function ExchangeRates() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useOnPricesUpdated(() => {
+    loadData();
+    loadProducts();
+  });
+
+  const loadProducts = async () => {
+    try {
+      const { data } = await api.get('/products');
+      setProducts(data);
+      await offlineData.set('products', data);
+    } catch {
+      const cached = await offlineData.get('products');
+      if (cached) setProducts(cached);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -78,10 +100,20 @@ export default function ExchangeRates() {
   const baseCurrency = settings?.baseCurrency || 'USD';
   const sellingCurrency = settings?.sellingCurrency || 'SSP';
 
+  const pricedProducts = products.filter(p => p.sellingPrice > 0);
+  const query = productSearch.trim().toLowerCase();
+  const visibleProducts = pricedProducts.filter(p =>
+    !query || p.productName.toLowerCase().includes(query) || (p.barcode || '').toLowerCase().includes(query));
+
+  // What saving the typed rate would do, shown before it is saved
+  const typedRate = Number(newRateInput);
+  const savedRate = Number(currentRate?.rate) || 0;
+  const typedChange = savedRate > 0 && typedRate > 0 ? ((typedRate - savedRate) / savedRate) * 100 : null;
+
   const handleSaveNewRate = async (e) => {
     e.preventDefault();
-    const rateVal = parseFloat(newRateInput);
-    if (isNaN(rateVal) || rateVal <= 0) {
+    const rateVal = Number(newRateInput);
+    if (!Number.isFinite(rateVal) || rateVal <= 0) {
       toast.error('Please enter a valid positive exchange rate');
       return;
     }
@@ -115,7 +147,7 @@ export default function ExchangeRates() {
         setHistory([optimisticRate, ...history]);
         await offlineData.set('current_exchange_rate', optimisticRate);
 
-        toast.success(`Exchange rate saved offline! Will synchronize on reconnect.`);
+        toast.success(`Exchange rate saved offline. Product prices will update when you reconnect.`);
         setShowModal(false);
         setNewRateInput('');
         setNotesInput('');
@@ -126,13 +158,17 @@ export default function ExchangeRates() {
           targetCurrency: sellingCurrency,
           source: sourceInput,
           notes: notesInput,
-        });
+        }, { timeout: 60000 }); // a big catalogue on a slow line takes longer than the default 10s
 
-        toast.success(`Exchange rate updated! ${data.impactedProductsCount || 0} products flagged for price review.`);
+        const updated = data.pricesUpdatedCount || 0;
+        toast.success(`Exchange rate saved. ${updated} product ${updated === 1 ? 'price' : 'prices'} updated.`);
+        if (data.pricesHeldCount > 0) {
+          toast(`${data.pricesHeldCount} price(s) kept: the new price would not cover the cost. See Price Review.`, { duration: 7000 });
+        }
         setShowModal(false);
         setNewRateInput('');
         setNotesInput('');
-        loadData();
+        announcePricesUpdated();
       }
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to update exchange rate');
@@ -160,7 +196,7 @@ export default function ExchangeRates() {
             Exchange Rate Management
           </h1>
           <p style={{ fontSize: '13.5px', color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Track and record exchange rates. Historical rates are permanently preserved for audit and valuation.
+            Changing the rate updates the selling price of every product at once. Past rates are kept in the history below.
           </p>
         </div>
 
@@ -266,6 +302,64 @@ export default function ExchangeRates() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Every product price, in both currencies */}
+      <div className="card" style={{ padding: 0, overflow: 'hidden', boxShadow: 'var(--shadow-sm)', marginBottom: '24px' }}>
+        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+          <div>
+            <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>Product Prices ({pricedProducts.length})</h2>
+            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+              {rateInfo
+                ? `Local (${rateInfo.local}) and foreign (${rateInfo.foreign}) price at the current rate`
+                : loading ? '' : `Set an exchange rate to see prices in ${baseCurrency} too`}
+            </span>
+          </div>
+          <input
+            type="search"
+            className="form-input"
+            placeholder="Search products"
+            aria-label="Search product prices"
+            value={productSearch}
+            onChange={(e) => setProductSearch(e.target.value)}
+            style={{ maxWidth: '240px' }}
+          />
+        </div>
+        {visibleProducts.length === 0 ? (
+          <div style={{ padding: '32px 20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
+            {pricedProducts.length === 0 ? 'No products with a selling price yet.' : 'No product matches your search.'}
+          </div>
+        ) : (
+          <div style={{ overflow: 'auto', maxHeight: '420px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+              <thead>
+                <tr>
+                  {['Product', 'Cost Price', 'Selling Price'].map((label, i) => (
+                    <th
+                      key={label}
+                      style={{ padding: '12px 16px', fontWeight: 700, textAlign: i ? 'right' : 'left', position: 'sticky', top: 0, background: 'var(--bg-subtle)' }}
+                    >
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleProducts.map(p => (
+                  <tr key={p._id} style={{ borderTop: '1px solid var(--border)' }}>
+                    <td style={{ padding: '10px 16px', fontWeight: 600 }}>{p.productName}</td>
+                    <td style={{ padding: '10px 16px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {p.costPrice > 0 ? <DualPrice amount={p.costPrice} rateInfo={rateInfo} /> : '—'}
+                    </td>
+                    <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 700, color: 'var(--brand-700)', fontVariantNumeric: 'tabular-nums' }}>
+                      <DualPrice amount={p.sellingPrice} rateInfo={rateInfo} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Rate History Table */}
@@ -379,10 +473,10 @@ export default function ExchangeRates() {
 
             <form onSubmit={handleSaveNewRate}>
               <div className="form-group" style={{ marginBottom: '14px' }}>
-                <label className="label">Currency Pair</label>
+                <label className="form-label">Currency Pair</label>
                 <input
                   type="text"
-                  className="input"
+                  className="form-input"
                   disabled
                   value={`${baseCurrency} → ${sellingCurrency}`}
                   style={{ background: 'var(--bg-subtle)' }}
@@ -390,7 +484,7 @@ export default function ExchangeRates() {
               </div>
 
               <div className="form-group" style={{ marginBottom: '14px' }}>
-                <label className="label">
+                <label className="form-label">
                   New Exchange Rate <span style={{ color: '#EF4444' }}>*</span>
                 </label>
                 <div style={{ position: 'relative' }}>
@@ -398,7 +492,7 @@ export default function ExchangeRates() {
                     type="number"
                     step="any"
                     min="0.000001"
-                    className="input"
+                    className="form-input"
                     placeholder={`e.g. 4200`}
                     value={newRateInput}
                     onChange={(e) => setNewRateInput(e.target.value)}
@@ -413,9 +507,9 @@ export default function ExchangeRates() {
               </div>
 
               <div className="form-group" style={{ marginBottom: '14px' }}>
-                <label className="label">Rate Source</label>
+                <label className="form-label">Rate Source</label>
                 <select
-                  className="input"
+                  className="form-input"
                   value={sourceInput}
                   onChange={(e) => setSourceInput(e.target.value)}
                 >
@@ -426,10 +520,10 @@ export default function ExchangeRates() {
               </div>
 
               <div className="form-group" style={{ marginBottom: '20px' }}>
-                <label className="label">Notes / Reference (Optional)</label>
+                <label className="form-label">Notes / Reference (Optional)</label>
                 <input
                   type="text"
-                  className="input"
+                  className="form-input"
                   placeholder="e.g. Rate provided by supplier or bureau"
                   value={notesInput}
                   onChange={(e) => setNotesInput(e.target.value)}
@@ -438,7 +532,24 @@ export default function ExchangeRates() {
               </div>
 
               <div style={{ padding: '12px', background: '#F8FAFC', borderRadius: '8px', marginBottom: '20px', fontSize: '12.5px', color: 'var(--text-muted)' }}>
-                ℹ️ <strong>Transparent Protection:</strong> Saving this rate recalculates replacement cost and flags affected items. <em>Customer-facing selling prices will never change without your manual approval on the Price Review screen.</em>
+                {savedRate <= 0 && !loading ? (
+                  <>This is your first rate, so prices stay as they are. From the next change on, every price moves with the rate.</>
+                ) : typedChange === null || typedRate === savedRate ? (
+                  <>Saving a new rate moves the selling price of every product by the same percentage, straight away.</>
+                ) : (
+                  <>
+                    <strong style={{ color: 'var(--text-main)' }}>
+                      {pricedProducts.length} product {pricedProducts.length === 1 ? 'price' : 'prices'} will go {typedChange > 0 ? 'up' : 'down'} by about {Math.abs(typedChange).toFixed(1)}%
+                    </strong>{' '}
+                    {isOffline ? 'when you reconnect.' : 'as soon as you save.'}
+                    {typedChange < 0 && ' Prices that would reach their cost stay as they are.'}
+                    {Math.abs(typedChange) >= 25 && (
+                      <div role="alert" style={{ marginTop: '6px', color: '#B45309', fontWeight: 700 }}>
+                        This is a big change. Check the rate is typed correctly.
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>

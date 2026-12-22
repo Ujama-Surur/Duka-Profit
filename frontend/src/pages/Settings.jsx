@@ -190,11 +190,14 @@ export default function Settings() {
     if (passwords.newPass !== passwords.confirm) { toast.error('Passwords do not match'); return; }
     setSavingPassword(true);
     try {
-      await api.put('/auth/change-password', {
+      const { data } = await api.put('/auth/change-password', {
         currentPassword: passwords.current,
         newPassword: passwords.newPass,
       });
-      toast.success('Password changed!');
+      // Changing the password signs out every other device; keep this one
+      // signed in with the fresh token
+      if (data?.token) localStorage.setItem('duka_token', data.token);
+      toast.success('Password changed! Other devices have been signed out.');
       setPasswords({ current: '', newPass: '', confirm: '' });
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to change password');
@@ -218,6 +221,7 @@ export default function Settings() {
               key={s.key}
               className={`${styles.sideNavItem} ${activeSection === s.key ? styles.sideNavItemActive : ''}`}
               onClick={() => setActiveSection(s.key)}
+              aria-current={activeSection === s.key ? 'page' : undefined}
             >
               <span>{s.icon}</span>
               <span>{s.label}</span>
@@ -244,8 +248,9 @@ export default function Settings() {
               <div className="divider" />
               <form onSubmit={saveProfile} className={styles.form}>
                 <div className="form-group">
-                  <label className="form-label">{t('name')}</label>
+                  <label className="form-label" htmlFor="settings-name">{t('name')}</label>
                   <input
+                    id="settings-name"
                     className="form-input"
                     value={profile.name}
                     onChange={e => setProfile(prev => ({...prev, name: e.target.value}))}
@@ -253,8 +258,9 @@ export default function Settings() {
                   />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">{t('email')}</label>
+                  <label className="form-label" htmlFor="settings-email">{t('email')}</label>
                   <input
+                    id="settings-email"
                     className="form-input"
                     type="email"
                     value={profile.email}
@@ -361,10 +367,11 @@ export default function Settings() {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
                     {/* Base Currency */}
                     <div className="form-group">
-                      <label className="form-label">
+                      <label className="form-label" htmlFor="settings-base-currency">
                         Base / Purchase Reference Currency
                       </label>
                       <select
+                        id="settings-base-currency"
                         className="form-input"
                         value={currencySettings.baseCurrency}
                         onChange={(e) => setCurrencySettings(prev => ({ ...prev, baseCurrency: e.target.value }))}
@@ -382,10 +389,11 @@ export default function Settings() {
 
                     {/* Selling Currency */}
                     <div className="form-group">
-                      <label className="form-label">
+                      <label className="form-label" htmlFor="settings-selling-currency">
                         Local / Selling Currency
                       </label>
                       <select
+                        id="settings-selling-currency"
                         className="form-input"
                         value={currencySettings.sellingCurrency}
                         onChange={(e) => setCurrencySettings(prev => ({ ...prev, sellingCurrency: e.target.value }))}
@@ -405,8 +413,9 @@ export default function Settings() {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
                     {/* Exchange Rate Mode */}
                     <div className="form-group">
-                      <label className="form-label">Exchange Rate Mode</label>
+                      <label className="form-label" htmlFor="settings-rate-mode">Exchange Rate Mode</label>
                       <select
+                        id="settings-rate-mode"
                         className="form-input"
                         value={currencySettings.exchangeRateMode}
                         onChange={(e) => setCurrencySettings(prev => ({ ...prev, exchangeRateMode: e.target.value }))}
@@ -418,8 +427,9 @@ export default function Settings() {
 
                     {/* Rate Source */}
                     <div className="form-group">
-                      <label className="form-label">Default Rate Source</label>
+                      <label className="form-label" htmlFor="settings-rate-source">Default Rate Source</label>
                       <select
+                        id="settings-rate-source"
                         className="form-input"
                         value={currencySettings.rateSource}
                         onChange={(e) => setCurrencySettings(prev => ({ ...prev, rateSource: e.target.value }))}
@@ -434,8 +444,9 @@ export default function Settings() {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '20px' }}>
                     {/* Rounding Rule */}
                     <div className="form-group">
-                      <label className="form-label">Suggested Price Rounding Rule</label>
+                      <label className="form-label" htmlFor="settings-rounding-rule">Price Rounding Rule</label>
                       <select
+                        id="settings-rounding-rule"
                         className="form-input"
                         value={currencySettings.roundingRule}
                         onChange={(e) => setCurrencySettings(prev => ({ ...prev, roundingRule: e.target.value }))}
@@ -450,10 +461,11 @@ export default function Settings() {
 
                     {/* Min Protection Margin */}
                     <div className="form-group">
-                      <label className="form-label">
+                      <label className="form-label" htmlFor="settings-min-margin">
                         Minimum Safety Buffer Margin (%)
                       </label>
                       <input
+                        id="settings-min-margin"
                         type="number"
                         min="0"
                         max="100"
@@ -469,7 +481,7 @@ export default function Settings() {
                   </div>
 
                   <div style={{ padding: '12px 16px', background: '#F8FAFC', borderRadius: '8px', marginBottom: '20px', fontSize: '13px', color: 'var(--text-muted)' }}>
-                    🛡️ <strong>Safety Guarantee:</strong> Duka Profit will never update customer-facing selling prices automatically. Suggested prices generated from exchange rate changes must always be reviewed and approved by you.
+                    <strong>How prices change:</strong> When you save a new exchange rate, the selling price of every product moves by the same percentage straight away. A price that would fall to or below its cost stays as it is and appears in Price Review. Past sales and receipts keep their original amounts.
                   </div>
 
                   <button type="submit" className="btn btn-primary" disabled={savingCurrency}>
@@ -489,8 +501,9 @@ export default function Settings() {
               </p>
               <form onSubmit={saveProfile} className={styles.form}>
                 <div className="form-group">
-                  <label className="form-label">Store Name</label>
+                  <label className="form-label" htmlFor="settings-store-name">Store Name</label>
                   <input
+                    id="settings-store-name"
                     className="form-input"
                     value={profile.storeName}
                     onChange={e => setProfile(prev => ({...prev, storeName: e.target.value}))}
@@ -500,8 +513,9 @@ export default function Settings() {
                   <span className="form-hint">Maximum 100 characters</span>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Receipt Header</label>
+                  <label className="form-label" htmlFor="settings-receipt-header">Receipt Header</label>
                   <textarea
+                    id="settings-receipt-header"
                     className="form-input"
                     value={profile.receiptHeader}
                     onChange={e => setProfile(prev => ({...prev, receiptHeader: e.target.value}))}
@@ -513,8 +527,9 @@ export default function Settings() {
                   <span className="form-hint">Maximum 500 characters</span>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Receipt Footer</label>
+                  <label className="form-label" htmlFor="settings-receipt-footer">Receipt Footer</label>
                   <textarea
+                    id="settings-receipt-footer"
                     className="form-input"
                     value={profile.receiptFooter}
                     onChange={e => setProfile(prev => ({...prev, receiptFooter: e.target.value}))}
@@ -545,6 +560,7 @@ export default function Settings() {
                     key={lang.code}
                     className={`${styles.langCard} ${i18n.language === lang.code ? styles.langCardActive : ''}`}
                     onClick={() => changeLanguage(lang.code)}
+                    aria-pressed={i18n.language === lang.code}
                   >
                     <span className={styles.langFlag}>{lang.flag}</span>
                     <span className={styles.langName}>{lang.native}</span>
@@ -564,8 +580,9 @@ export default function Settings() {
               <h2 className={styles.sectionTitle} style={{display:'flex',alignItems:'center',gap:8}}><Lock size={20} /> Change Password</h2>
               <form onSubmit={savePassword} className={styles.form}>
                 <div className="form-group">
-                  <label className="form-label">Current Password</label>
+                  <label className="form-label" htmlFor="settings-current-password">Current Password</label>
                   <input
+                    id="settings-current-password"
                     type="password"
                     className="form-input"
                     value={passwords.current}
@@ -574,8 +591,9 @@ export default function Settings() {
                   />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">New Password</label>
+                  <label className="form-label" htmlFor="settings-new-password">New Password</label>
                   <input
+                    id="settings-new-password"
                     type="password"
                     className="form-input"
                     value={passwords.newPass}
@@ -585,8 +603,9 @@ export default function Settings() {
                   <span className="form-hint">At least 6 characters</span>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Confirm New Password</label>
+                  <label className="form-label" htmlFor="settings-confirm-password">Confirm New Password</label>
                   <input
+                    id="settings-confirm-password"
                     type="password"
                     className="form-input"
                     value={passwords.confirm}
@@ -664,6 +683,7 @@ export default function Settings() {
                         value={newLicenseKey}
                         onChange={(e) => setNewLicenseKey(e.target.value)}
                         placeholder="DUKA-XXXX-XXXX-XXXX"
+                        aria-label="License key"
                         autoComplete="off"
                         disabled={activatingLicense}
                         style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}

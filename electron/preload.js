@@ -1,10 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Kept deliberately small. The page can ask the main process to activate a
+// license key and read the startup license state; it can't write the license
+// file or open arbitrary URLs.
 contextBridge.exposeInMainWorld('electronAPI', {
-  getDeviceId: () => ipcRenderer.invoke('get-device-id'),
   getStartupLicenseStatus: () => ipcRenderer.invoke('get-startup-license-status'),
-  saveLicenseFile: (data) => ipcRenderer.invoke('save-license-file', data),
-  loadLicenseFile: () => ipcRenderer.invoke('load-license-file'),
-  openExternal: (url) => ipcRenderer.invoke('open-external', url),
+  activateLicense: (key) => ipcRenderer.invoke('activate-license', key),
   platform: process.platform,
 });

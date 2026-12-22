@@ -1,6 +1,6 @@
 /**
- * Seed script: node backend/utils/seed.js
- * Creates demo user, licenses, and sample data
+ * Local development seed: node backend/utils/seed.js
+ * Creates the public demo trial key. Refuses to run in production.
  */
 require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 const mongoose = require('mongoose');
@@ -11,11 +11,16 @@ const License = require('../models/License');
 
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/duka-profit';
 
+if (process.env.NODE_ENV === 'production') {
+  console.error('Refusing to seed: NODE_ENV is production. This script is for local development only.');
+  process.exit(1);
+}
+
+// Only the public demo key (a one-time 14-day trial per account). Never seed
+// fixed paid keys: anyone who guesses them gets years of Pro for free.
+// Issue real keys from the admin panel instead.
 const licenses = [
   { key: 'DUKA-DEMO-2024-FREE', type: 'trial', status: 'active' },
-  { key: 'DUKA-STANDARD-001', type: 'standard', status: 'active' },
-  { key: 'DUKA-STANDARD-002', type: 'standard', status: 'active' },
-  { key: 'DUKA-PREMIUM-001', type: 'premium', status: 'active' },
 ];
 
 const sampleProducts = [

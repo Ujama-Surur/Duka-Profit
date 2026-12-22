@@ -53,10 +53,21 @@ async function getUserEntitlements(userId) {
     };
   }
 
-  // Find latest subscription for the user
-  const subscription = await Subscription.findOne({ userId })
+  // Pick the subscription that should govern access. A user can hold several
+  // (the long-lived free record, a trial, paid periods), so "most recently
+  // created" is not reliable: prefer a currently valid one with the most
+  // features (paid > free), latest end date first; otherwise the latest one.
+  const subscriptions = await Subscription.find({ userId })
     .sort({ createdAt: -1 })
     .populate('planId');
+  const valid = subscriptions
+    .filter((s) => s.planId && s.isEntitled())
+    .sort(
+      (a, b) =>
+        (b.planId.features || []).length - (a.planId.features || []).length ||
+        new Date(b.endDate) - new Date(a.endDate)
+    );
+  const subscription = valid[0] || subscriptions[0] || null;
 
   if (subscription && subscription.planId) {
     const isEntitled = subscription.isEntitled();
@@ -149,7 +160,25 @@ async function hasAccess(userId, featureName) {
   return result.entitlements.includes(featureName);
 }
 
+// Free plan: "Up to 30 products". Paid plans (identified by the CHECKOUT
+// entitlement, same rule as the frontend) and admins are unlimited.
+const FREE_PRODUCT_LIMIT = 30;
+
+/**
+ * How many more active products this user may create, or Infinity.
+ */
+async function getRemainingProductSlots(user) {
+  if (user.role === 'admin') return Infinity;
+  const { entitlements = [] } = (await getUserEntitlements(user._id)) || {};
+  if (entitlements.includes('CHECKOUT')) return Infinity;
+  const Product = require('../models/Product');
+  const count = await Product.countDocuments({ userId: user._id, isActive: true });
+  return Math.max(0, FREE_PRODUCT_LIMIT - count);
+}
+
 module.exports = {
+  FREE_PRODUCT_LIMIT,
+  getRemainingProductSlots,
   hasAccess,
   getUserEntitlements,
   ALL_FEATURES,

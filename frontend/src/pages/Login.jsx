@@ -1,10 +1,11 @@
 import { useState } from 'react';
+import AuthShowcase from '../components/AuthShowcase';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { useAuth } from "../context/AuthContext";
 import Logo from '../components/common/Logo';
-import api from '../utils/api-enhanced';
+import api from '../utils/api';
 import styles from './Auth.module.css';
 import { Eye, EyeOff } from 'lucide-react';
 
@@ -63,7 +64,7 @@ export default function Login() {
     setResetLoading(true);
     try {
       await api.post('/auth/forgot-password', { email: resetEmail });
-      toast.success('Password reset link sent to your email!');
+      toast.success('If an account exists for that email, a reset link is on its way.');
       setForgotPasswordMode(false);
       setResetEmail('');
     } catch (err) {
@@ -76,7 +77,7 @@ export default function Login() {
   return (
     <div className={styles.authPage}>
       <div className={styles.authCard}>
-        <Logo size="large" />
+        <Logo size="medium" />
 
         <div className={styles.authHeader}>
           <h1>{forgotPasswordMode ? 'Reset Password' : t('welcomeBack')}</h1>
@@ -198,16 +199,7 @@ export default function Login() {
 
       </div>
 
-      <div className={styles.authDecor}>
-        <div className={styles.decorCard}>
-          <div className={styles.decorStat}>
-            <span className={styles.decorAmount}>Simplify Sales</span>
-            <span className={styles.decorLabel}>Track Daily Profit</span>
-          </div>
-          <div className={styles.decorDots}></div>
-        </div>
-        <div className={styles.decorBg}></div>
-      </div>
+      <AuthShowcase headline="Know your profit, not just your sales." />
     </div>
   );
 }

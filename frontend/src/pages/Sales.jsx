@@ -1,21 +1,15 @@
-import { useState, useEffect, useCallback } from 'react';
+import { escapeHtml } from '../utils/escapeHtml';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import api, { formatCurrency, formatDate, formatTime, offlineData } from '../utils/api';
+import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import { useAuth } from '../context/AuthContext';
 import styles from './Sales.module.css';
 import { ShoppingCart, Zap, Hash, Banknote, Coins, BarChart3, WifiOff, CheckCircle2, Printer, Utensils, Smartphone, Shirt, Home, Package, Search, SlidersHorizontal, X, Trash2 } from 'lucide-react';
 
-const escapeHtml = (str) => {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-};
 
 export default function Sales() {
   const { t } = useTranslation();
@@ -24,13 +18,32 @@ export default function Sales() {
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({ productId: '', quantity: 1, paymentMethod: 'cash', customerName: '', customerPhone: '' });
+  // One idempotency key per sale, reused if the same sale is submitted again
+  // after a timeout; changing the sale (or recording it) starts a new one.
+  const saleKeyRef = useRef(null);
+  useEffect(() => {
+    saleKeyRef.current = null;
+  }, [form.productId, form.quantity, form.paymentMethod, form.customerName]);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
 
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [showSuccess, setShowSuccess] = useState(null);
   const [voidConfirmSale, setVoidConfirmSale] = useState(null);
+  const [voidReason, setVoidReason] = useState('');
   const [voiding, setVoiding] = useState(false);
+
+  // Close open modal (void confirm / success) on Escape
+  useEffect(() => {
+    if (!voidConfirmSale && !showSuccess) return;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      if (voidConfirmSale) { if (!voiding) setVoidConfirmSale(null); }
+      else setShowSuccess(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [voidConfirmSale, showSuccess, voiding]);
 
   // History Filter States
   const [historySearch, setHistorySearch] = useState('');
@@ -54,6 +67,9 @@ export default function Sales() {
       setSelectedProduct(null);
     }
   }, [form.productId, products]);
+
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(() => loadData());
 
   const loadData = async () => {
     try {
@@ -169,8 +185,10 @@ export default function Sales() {
     e.preventDefault();
     if (!validate()) return;
     setSaving(true);
+    if (!saleKeyRef.current) saleKeyRef.current = newSaleKey();
     try {
       const saleData = {
+        offlineSyncId: saleKeyRef.current,
         productId: form.productId,
         quantity: Number(form.quantity),
         paymentMethod: form.paymentMethod,
@@ -179,12 +197,19 @@ export default function Sales() {
       };
 
       let newSale;
-      if (navigator.onLine) {
-        const { data } = await api.post('/sales', saleData);
-        newSale = data;
-      } else {
-        // Store offline
-        await offlineData.queueOperation({ method: 'post', url: '/sales', data: saleData });
+      // Queue the sale on the device. Used offline, and also when the browser
+      // says "online" but the server can't be reached (Wi-Fi without internet,
+      // a timeout): the sale's key means it is recorded once even if the
+      // first attempt did reach the server.
+      const saveOffline = async () => {
+        // Keep when it was sold and the price charged, so the sale lands on
+        // the right day at the right amount when it syncs later
+        await offlineData.queueOperation({
+          method: 'post',
+          url: '/sales',
+          // productName: lets a refused sale be shown by name even if the product is gone
+          data: { ...saleData, soldAt: new Date().toISOString(), unitPrice: selectedProduct?.sellingPrice, productName: selectedProduct?.productName },
+        });
         newSale = {
           ...saleData,
           _id: `offline_${Date.now()}`,
@@ -194,6 +219,18 @@ export default function Sales() {
           offline: true,
         };
         toast('Sale saved offline', { icon: <WifiOff size={16} /> });
+      };
+
+      if (navigator.onLine) {
+        try {
+          const { data } = await api.post('/sales', saleData);
+          newSale = data;
+        } catch (postErr) {
+          if (postErr.response) throw postErr; // the server answered: a real error
+          await saveOffline();
+        }
+      } else {
+        await saveOffline();
       }
 
       setSales(prev => [newSale, ...prev.slice(0, 19)]);
@@ -235,9 +272,11 @@ export default function Sales() {
   const handleVoidSale = async (saleId) => {
     setVoiding(true);
     try {
-      await api.delete(`/sales/${saleId}`);
+      // The reason is kept with the voided sale for the audit trail
+      await api.delete(`/sales/${saleId}`, { data: { reason: voidReason.trim() || undefined } });
       toast.success('Sale voided successfully');
       setVoidConfirmSale(null);
+      setVoidReason('');
       loadSales();
       loadData();
     } catch (err) {
@@ -253,6 +292,8 @@ export default function Sales() {
       toast.error('Could not open print window. Please allow popups.');
       return;
     }
+    // The print page can't reach back into the app (and its stored login)
+    printWindow.opener = null;
     const storeTitle = escapeHtml(user?.storeName || 'Duka Profit');
     const header = user?.receiptHeader ? `<div class="receipt-header">${escapeHtml(user.receiptHeader)}</div>` : '';
     const footer = escapeHtml(user?.receiptFooter || 'Thank you for your purchase!');
@@ -278,13 +319,13 @@ export default function Sales() {
           <title>Receipt #${escapeHtml(sale._id)}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 20px; max-width: 400px; margin: 0 auto; }
-            h1 { text-align: center; color: #06C; margin-bottom: 5px; }
+            h1 { text-align: center; color: #103B3A; margin-bottom: 5px; }
             .receipt-header { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .receipt-id { text-align: center; color: #666; font-size: 12px; margin-bottom: 5px; }
             .date { text-align: center; color: #666; font-size: 12px; margin-bottom: 20px; }
             table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
             th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
-            th { background: #06C; color: white; }
+            th { background: #103B3A; color: white; }
             .total { text-align: right; font-size: 18px; font-weight: bold; margin-top: 20px; }
             .payment { text-align: right; color: #666; margin-top: 5px; text-transform: uppercase; }
             .thank-you { text-align: center; color: #666; margin-top: 30px; }
@@ -428,7 +469,7 @@ export default function Sales() {
                   <div style={{flex:1}}>
                     <p style={{fontFamily:'var(--font-display)',fontWeight:700}}>{selectedProduct.productName}</p>
                     <p style={{fontSize:13,color:'var(--text-muted)'}}>
-                      Cost: {formatCurrency(selectedProduct.costPrice)} → Sell: {formatCurrency(selectedProduct.sellingPrice)}
+                      Cost: {formatCurrency(selectedProduct.costPrice)} → Sell: <DualPrice amount={selectedProduct.sellingPrice} rateInfo={rateInfo} inline />
                     </p>
                     <div style={{marginTop:8,fontSize:12}}>
                       <span style={{color:'var(--text-muted)',fontWeight:600}}>Stock: </span>
@@ -460,7 +501,7 @@ export default function Sales() {
               <div className="form-group">
                 <label className="form-label" htmlFor="sale-quantity-input" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Hash size={16} /> {t('quantity')}</label>
                 <div className={styles.quantityRow}>
-                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: Math.max(1, p.quantity - 1)}))}>−</button>
+                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: Math.max(1, p.quantity - 1)}))} aria-label="Decrease quantity">−</button>
                   <input
                     id="sale-quantity-input"
                     className={`form-input form-input-lg ${styles.qtyInput} ${errors.quantity ? 'error' : ''}`}
@@ -470,7 +511,7 @@ export default function Sales() {
                     value={form.quantity}
                     onChange={e => setForm(prev => ({...prev, quantity: Math.max(1, parseInt(e.target.value) || 1)}))}
                   />
-                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: p.quantity + 1}))}>＋</button>
+                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: p.quantity + 1}))} aria-label="Increase quantity">＋</button>
                 </div>
                 {/* Quick quantity buttons */}
                 <div className={styles.quickQty}>
@@ -492,10 +533,11 @@ export default function Sales() {
 
               {/* Payment Method Selector */}
               <div className="form-group">
-                <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label className="form-label" htmlFor="sale-payment-method" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Banknote size={16} /> Payment Method
                 </label>
                 <select
+                  id="sale-payment-method"
                   className="form-input form-input-lg"
                   value={form.paymentMethod}
                   onChange={e => setForm(prev => ({...prev, paymentMethod: e.target.value}))}
@@ -524,8 +566,9 @@ export default function Sales() {
                     <SlidersHorizontal size={14} /> Debtor Information
                   </p>
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: 12 }}>Customer Name *</label>
+                    <label className="form-label" htmlFor="sale-customer-name" style={{ fontSize: 12 }}>Customer Name *</label>
                     <input
+                      id="sale-customer-name"
                       type="text"
                       placeholder="Enter customer name..."
                       className={`form-input ${errors.customerName ? 'error' : ''}`}
@@ -535,8 +578,9 @@ export default function Sales() {
                     {errors.customerName && <span className="form-error" style={{ marginTop: 4, display: 'block' }}>{errors.customerName}</span>}
                   </div>
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: 12 }}>Customer Phone</label>
+                    <label className="form-label" htmlFor="sale-customer-phone" style={{ fontSize: 12 }}>Customer Phone</label>
                     <input
+                      id="sale-customer-phone"
                       type="text"
                       placeholder="Enter customer phone (optional)..."
                       className="form-input"
@@ -597,6 +641,7 @@ export default function Sales() {
                   <input
                     className={styles.searchInput}
                     placeholder="Search sold item..."
+                    aria-label="Search sales history"
                     value={historySearch}
                     onChange={e => setHistorySearch(e.target.value)}
                   />
@@ -606,6 +651,7 @@ export default function Sales() {
                 <select
                   className={styles.filterSelect}
                   value={historyCategory}
+                  aria-label="Filter by category"
                   onChange={e => setHistoryCategory(e.target.value)}
                 >
                   <option value="">All Categories</option>
@@ -620,6 +666,7 @@ export default function Sales() {
                 <select
                   className={styles.filterSelect}
                   value={historyDateRange}
+                  aria-label="Date range"
                   onChange={e => setHistoryDateRange(e.target.value)}
                 >
                   <option value="today">Today</option>
@@ -632,6 +679,7 @@ export default function Sales() {
                 <select
                   className={styles.filterSelect}
                   value={historySortBy}
+                  aria-label="Sort sales"
                   onChange={e => setHistorySortBy(e.target.value)}
                 >
                   <option value="date_desc">Newest Sold</option>
@@ -649,6 +697,8 @@ export default function Sales() {
                     className={`btn btn-secondary ${showSalesFilters ? 'btn-active' : ''}`}
                     style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                     onClick={() => setShowSalesFilters(!showSalesFilters)}
+                    aria-label="Toggle custom date filters"
+                    aria-expanded={showSalesFilters}
                   >
                     <SlidersHorizontal size={14} />
                   </button>
@@ -671,8 +721,9 @@ export default function Sales() {
               {historyDateRange === 'custom' && showSalesFilters && (
                 <div className={styles.customDatesRow}>
                   <div className={styles.filterGroup}>
-                    <label className={styles.filterLabel}>Date From</label>
+                    <label className={styles.filterLabel} htmlFor="sales-date-from">Date From</label>
                     <input
+                      id="sales-date-from"
                       type="date"
                       className={styles.filterInput}
                       value={historyDateFrom}
@@ -680,8 +731,9 @@ export default function Sales() {
                     />
                   </div>
                   <div className={styles.filterGroup}>
-                    <label className={styles.filterLabel}>Date To</label>
+                    <label className={styles.filterLabel} htmlFor="sales-date-to">Date To</label>
                     <input
+                      id="sales-date-to"
                       type="date"
                       className={styles.filterInput}
                       value={historyDateTo}
@@ -766,7 +818,7 @@ export default function Sales() {
                           style={{ color: '#EF4444', padding: '4px 6px' }}
                           onClick={() => setVoidConfirmSale(sale)}
                           title="Void Sale"
-                          aria-label="Void Sale"
+                          aria-label={`Void sale of ${sale.productName || sale.product?.productName || 'product'}`}
                         >
                           <Trash2 size={15} />
                         </button>
@@ -809,7 +861,21 @@ export default function Sales() {
                 Are you sure you want to void sale of{" "}
                 <strong>{voidConfirmSale.productName || voidConfirmSale.product?.productName || 'product'}</strong> ({voidConfirmSale.quantity} units)?
                 This will reverse the financial entry and restore product inventory.
+                The voided sale is kept in the records.
               </p>
+            </div>
+            <div className="form-group" style={{ marginBottom: 16 }}>
+              <label className="form-label" htmlFor="void-reason">Reason (optional)</label>
+              <input
+                id="void-reason"
+                className="form-input"
+                type="text"
+                maxLength={200}
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder="e.g. wrong item, customer returned it"
+                disabled={voiding}
+              />
             </div>
             <div style={{ display: "flex", gap: 12 }}>
               <button
@@ -836,9 +902,9 @@ export default function Sales() {
       {/* Success Animation */}
       {showSuccess && (
         <div className={styles.successOverlay} onClick={() => setShowSuccess(null)}>
-          <div className={styles.successCard} onClick={e => e.stopPropagation()}>
+          <div className={styles.successCard} role="dialog" aria-modal="true" aria-labelledby="sale-success-title" onClick={e => e.stopPropagation()}>
             <div className={styles.successIcon} style={{ color: 'var(--green-primary)', display: 'flex', justifyContent: 'center' }}><CheckCircle2 size={48} /></div>
-            <p className={styles.successTitle}>{t('saleRecorded')}</p>
+            <p id="sale-success-title" className={styles.successTitle}>{t('saleRecorded')}</p>
             <p className={styles.successProduct}>{showSuccess.product}</p>
             <div className={styles.successProfit}>
               <span>Profit earned:</span>

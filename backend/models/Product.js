@@ -115,6 +115,16 @@ const productSchema = new mongoose.Schema({
     default: false,
     index: true,
   },
+  // Set when an exchange rate change moves the price: the exact foreign price
+  // it was worked out from, so repeated rate changes never add up rounding
+  rateAnchor: {
+    type: new mongoose.Schema({
+      pair: String,
+      foreignPrice: Number,
+      localPrice: Number,
+    }, { _id: false }),
+    default: undefined,
+  },
   lastPriceReviewAt: {
     type: Date,
     default: null,

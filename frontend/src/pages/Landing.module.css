@@ -1,7 +1,9 @@
 /* Landing Page Styles */
 .landingContainer {
+  --brand-ink: #103B3A;
+  --brand-mint: #65E5B5;
   min-height: 100vh;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(160deg, var(--brand-ink) 0%, var(--ink-900) 100%);
   color: white;
 }
 
@@ -12,7 +14,7 @@
   left: 0;
   right: 0;
   z-index: 1000;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(11, 23, 21, 0.88);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
@@ -49,8 +51,8 @@
 
 /* Buttons */
 .btnPrimary {
-  background: white;
-  color: #667eea;
+  background: var(--brand-mint);
+  color: var(--ink-900);
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
   text-decoration: none;
@@ -61,7 +63,7 @@
 }
 
 .btnPrimary:hover {
-  background: #f8f9fa;
+  background: var(--brand-200);
   transform: translateY(-2px);
 }
 
@@ -72,19 +74,19 @@
   border-radius: 8px;
   text-decoration: none;
   font-weight: 600;
-  border: 2px solid white;
+  border: 2px solid rgba(255, 255, 255, 0.55);
   transition: all 0.3s ease;
   cursor: pointer;
 }
 
 .btnSecondary:hover {
   background: white;
-  color: #667eea;
+  color: var(--brand-ink);
 }
 
 .btnPrimaryLarge {
-  background: white;
-  color: #667eea;
+  background: var(--brand-mint);
+  color: var(--ink-900);
   padding: 1rem 2rem;
   border-radius: 12px;
   text-decoration: none;
@@ -97,7 +99,7 @@
 }
 
 .btnPrimaryLarge:hover {
-  background: #f8f9fa;
+  background: var(--brand-200);
   transform: translateY(-2px);
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
 }
@@ -110,7 +112,7 @@
   text-decoration: none;
   font-weight: 700;
   font-size: 1.125rem;
-  border: 2px solid white;
+  border: 2px solid rgba(255, 255, 255, 0.55);
   transition: all 0.3s ease;
   display: inline-block;
   cursor: pointer;
@@ -118,7 +120,7 @@
 
 .btnSecondaryLarge:hover {
   background: white;
-  color: #667eea;
+  color: var(--brand-ink);
   transform: translateY(-2px);
 }
 
@@ -197,7 +199,7 @@
   display: block;
   font-size: 2rem;
   font-weight: 700;
-  color: #667eea;
+  color: var(--brand-700);
 }
 
 .statLabel {
@@ -271,63 +273,6 @@
   line-height: 1.6;
 }
 
-/* Testimonials Section */
-.testimonials {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-  padding: 6rem 2rem;
-}
-
-.testimonialsGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 2rem;
-}
-
-.testimonialCard {
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(10px);
-  padding: 2rem;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-.testimonialRating {
-  margin-bottom: 1rem;
-}
-
-.star {
-  color: #ffd700;
-  font-size: 1.25rem;
-}
-
-.testimonialContent {
-  font-size: 1.125rem;
-  line-height: 1.6;
-  margin-bottom: 1.5rem;
-  font-style: italic;
-}
-
-.testimonialAuthor {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-}
-
-.authorInfo {
-  flex: 1;
-}
-
-.authorName {
-  font-weight: 600;
-  margin-bottom: 0.25rem;
-}
-
-.authorBusiness {
-  font-size: 0.875rem;
-  opacity: 0.8;
-}
-
 /* CTA Section */
 .cta {
   background: white;
@@ -356,16 +301,22 @@
   flex-wrap: wrap;
 }
 
+/* On the white section the buttons need dark fills and outlines */
+.cta .btnPrimaryLarge { background: var(--brand-700); color: white; }
+.cta .btnPrimaryLarge:hover { background: var(--brand-800); }
+.cta .btnSecondaryLarge { color: var(--brand-ink); border-color: var(--brand-ink); }
+.cta .btnSecondaryLarge:hover { background: var(--brand-ink); color: white; }
+
 /* Footer */
 .footer {
-  background: #1a1a1a;
+  background: var(--ink-900);
   color: white;
   padding: 3rem 2rem 1rem;
 }
 
 .footerContent {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr;
+  grid-template-columns: 2fr 3fr;
   gap: 2rem;
   margin-bottom: 2rem;
 }
@@ -409,24 +360,8 @@
   justify-content: space-between;
   align-items: center;
   padding-top: 2rem;
-  border-top: 1px solid #333;
+  border-top: 1px solid var(--ink-700);
   color: #999;
-}
-
-.socialLinks {
-  display: flex;
-  gap: 1rem;
-}
-
-.socialLink {
-  font-size: 1.25rem;
-  color: #999;
-  text-decoration: none;
-  transition: color 0.3s ease;
-}
-
-.socialLink:hover {
-  color: white;
 }
 
 /* Animations */
@@ -494,7 +429,6 @@
   }
 
   .features,
-  .testimonials,
   .cta {
     padding: 4rem 1rem;
   }
@@ -507,8 +441,7 @@
     font-size: 1.125rem;
   }
 
-  .featuresGrid,
-  .testimonialsGrid {
+  .featuresGrid {
     grid-template-columns: 1fr;
   }
 
@@ -530,6 +463,11 @@
 }
 
 @media (max-width: 480px) {
+  /* No room for the name next to both buttons: show the mark alone */
+  .navBrand [role="img"] > span {
+    display: none;
+  }
+
   .heroTitle {
     font-size: 2rem;
   }
@@ -553,8 +491,7 @@
     font-size: 1.5rem;
   }
 
-  .featureCard,
-  .testimonialCard {
+  .featureCard {
     padding: 1.5rem;
   }
 }

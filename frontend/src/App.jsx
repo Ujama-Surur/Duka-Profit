@@ -6,13 +6,13 @@ import {
   Navigate,
   Route,
   Routes,
-  useNavigate,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import "./i18n/index.js";
 import "./index.css";
 
 import ActivationScreen from "./components/ActivationScreen";
+import PwaManager from "./components/PwaManager";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/layout/LayoutEnhanced";
 import Landing from "./pages/Landing";
@@ -36,6 +36,8 @@ const InventoryOrders = lazy(() => import("./pages/InventoryOrders"));
 const CategoriesUnits = lazy(() => import("./pages/CategoriesUnits"));
 const Stock = lazy(() => import("./pages/Stock"));
 const Finance = lazy(() => import("./pages/Finance"));
+const Privacy = lazy(() => import("./pages/Legal").then((m) => ({ default: m.Privacy })));
+const Terms = lazy(() => import("./pages/Legal").then((m) => ({ default: m.Terms })));
 const Pricing = lazy(() => import("./pages/Pricing"));
 const Subscription = lazy(() => import("./pages/Subscription"));
 const MyPayments = lazy(() => import("./pages/MyPayments"));
@@ -73,6 +75,17 @@ function PremiumRoute({ children }) {
   // Allow if user is admin, has active legacy license, or has active SaaS subscription / checkout entitlement
   if (user.role !== "admin" && !isSubscriptionActive && !hasEntitlement("CHECKOUT")) {
     return <UpgradePremiumScreen />;
+  }
+  return children;
+}
+
+// Pro-only page guarded by one entitlement (the API enforces the same rule)
+function FeatureRoute({ feature, title, description, children }) {
+  const { user, loading, isSubscriptionActive, hasEntitlement } = useAuth();
+  if (loading) return <LoadingScreen />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role !== "admin" && !isSubscriptionActive && !hasEntitlement(feature)) {
+    return <UpgradePremiumScreen title={title} description={description} />;
   }
   return children;
 }
@@ -115,21 +128,10 @@ function LoadingScreen() {
   );
 }
 
-function ActivationRoute({ onActivated }) {
-  const navigate = useNavigate();
-  return (
-    <ActivationScreen
-      onActivated={(payload) => {
-        if (onActivated) onActivated(payload);
-        navigate("/login", { replace: true });
-      }}
-    />
-  );
-}
-
 export default function App() {
   const [licenseLoading, setLicenseLoading] = useState(true);
   const [requiresActivation, setRequiresActivation] = useState(false);
+  const [activationNotice, setActivationNotice] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -139,6 +141,7 @@ export default function App() {
           const status = await window.electronAPI.getStartupLicenseStatus();
           if (!mounted) return;
           setRequiresActivation(Boolean(status?.requiresActivation));
+          setActivationNotice(status?.message || '');
         }
       } catch (error) {
         // Failed to check license - continue anyway
@@ -157,7 +160,9 @@ export default function App() {
   if (requiresActivation) {
     return (
       <ActivationScreen
+        notice={activationNotice}
         onActivated={() => {
+          window.location.hash = '#/login';
           setRequiresActivation(false);
         }}
       />
@@ -172,6 +177,8 @@ export default function App() {
             <Routes>
               <Route path="/landing" element={<Landing />} />
               <Route path="/pricing" element={<Pricing />} />
+              <Route path="/privacy" element={<Privacy />} />
+              <Route path="/terms" element={<Terms />} />
               <Route
                 path="/login"
                 element={
@@ -217,8 +224,16 @@ export default function App() {
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/products" element={<Products />} />
                 <Route path="/stock" element={<Stock />} />
-                <Route path="/finance" element={<Finance />} />
-                <Route path="/inventory-orders" element={<InventoryOrders />} />
+                <Route path="/finance" element={
+                  <FeatureRoute feature="FINANCE" title="Unlock the Financial Ledger" description="Track expenses, credit sales and cash flow in one ledger with our Pro subscription.">
+                    <Finance />
+                  </FeatureRoute>
+                } />
+                <Route path="/inventory-orders" element={
+                  <FeatureRoute feature="STOCK_IN" title="Unlock Inventory Orders" description="Create purchase orders and receive stock straight into inventory with our Pro subscription.">
+                    <InventoryOrders />
+                  </FeatureRoute>
+                } />
                 <Route path="/categories-units" element={<CategoriesUnits />} />
                 <Route path="/import-products" element={<ImportProducts />} />
                 <Route path="/sales" element={<Sales />} />
@@ -232,7 +247,11 @@ export default function App() {
                     <Checkout />
                   </PremiumRoute>
                 } />
-                <Route path="/reports" element={<Reports />} />
+                <Route path="/reports" element={
+                  <FeatureRoute feature="PROFIT_REPORTS" title="Unlock Profit Reports" description="See revenue, cost and profit by day, week, month and year, with CSV and PDF export, on our Pro subscription.">
+                    <Reports />
+                  </FeatureRoute>
+                } />
                 <Route path="/daily-report" element={<DailyReport />} />
                 <Route path="/pricing/review" element={
                   <CurrencyProtectionRoute>
@@ -265,23 +284,26 @@ export default function App() {
           </Suspense>
         </HashRouter>
 
+        {/* Install prompt + "new version" notice (web build only) */}
+        <PwaManager />
+
         <Toaster
           position="top-right"
           toastOptions={{
             duration: 3500,
             style: {
               background: "#fff",
-              color: "#111827",
+              color: "var(--text)",
               fontFamily: "var(--font-display)",
               fontWeight: 600,
               fontSize: "14px",
               borderRadius: "12px",
-              boxShadow: "0 4px 20px rgba(0,0,0,0.12)",
-              border: "1px solid #E5E7EB",
+              boxShadow: "var(--shadow-lg)",
+              border: "1px solid var(--border)",
               padding: "12px 16px",
             },
             success: {
-              iconTheme: { primary: "#16A34A", secondary: "#fff" },
+              iconTheme: { primary: "#059669", secondary: "#fff" },
             },
             error: {
               iconTheme: { primary: "#EF4444", secondary: "#fff" },

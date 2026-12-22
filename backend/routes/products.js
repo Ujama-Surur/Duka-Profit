@@ -4,6 +4,8 @@ const multer = require('multer');
 const Product = require('../models/Product');
 const { importProductsCsv } = require('../controllers/productImportController');
 const { protect } = require('../middleware/auth');
+const { requireEntitlement } = require('../middleware/subscriptionAuth');
+const { getRemainingProductSlots, FREE_PRODUCT_LIMIT } = require('../services/entitlementService');
 const { validate } = require('../middleware/validate');
 
 const router = express.Router();
@@ -60,7 +62,7 @@ router.get('/low-stock', async (req, res) => {
 });
 
 // GET /api/products/barcode/:code
-router.get('/barcode/:code', async (req, res) => {
+router.get('/barcode/:code', requireEntitlement('BARCODE'), async (req, res) => {
   try {
     const code = String(req.params.code || '').trim();
     if (!code) {
@@ -103,6 +105,13 @@ router.post('/', [
   validate,
 ], async (req, res) => {
   try {
+    // Free plan is limited to FREE_PRODUCT_LIMIT active products
+    if ((await getRemainingProductSlots(req.user)) <= 0) {
+      return res.status(403).json({
+        code: 'PRODUCT_LIMIT_REACHED',
+        message: `The free plan includes up to ${FREE_PRODUCT_LIMIT} products. Upgrade to add more.`,
+      });
+    }
     const { 
       productName, 
       barcode, 
@@ -155,7 +164,7 @@ router.post('/', [
       const activeRate = await exchangeRateService.getCurrentRate(req.user._id, productCurrency, sellingCurrency);
       const effectiveRate = activeRate?.rate || parsedPurchaseRate;
       currentReplacementCost = exchangeRateService.roundPrice(parsedBaseCost * effectiveRate, settings.roundingRule);
-      suggestedSellingPrice = exchangeRateService.roundPrice(currentReplacementCost * (1 + parsedTargetMargin / 100), settings.roundingRule);
+      suggestedSellingPrice = exchangeRateService.roundPriceUp(currentReplacementCost * (1 + parsedTargetMargin / 100), settings.roundingRule);
 
       if (pricingMode !== 'fixed') {
         if (parsedSell > 0 && parsedSell < currentReplacementCost) {
@@ -169,14 +178,17 @@ router.post('/', [
     // If selling price was 0 but suggested selling price was calculated, optionally initialize it
     const finalSellingPrice = parsedSell > 0 ? parsedSell : suggestedSellingPrice;
 
+    // Accept either `quantity` or `stock` as the opening stock (both are validated above)
+    const openingStock = parseInt(quantity || stock || 0, 10);
+
     const productData = {
       userId: req.user._id,
       productName,
       ...(barcode ? { barcode: String(barcode).trim() } : {}),
       costPrice: finalCost,
       sellingPrice: finalSellingPrice,
-      quantity: parseInt(quantity || 0),
-      stock: parseInt(quantity || 0),
+      quantity: openingStock,
+      stock: openingStock,
       lowStockThreshold: parseInt(lowStockThreshold || 10),
       category: category || 'other',
       unitType: unitType || 'pieces',
@@ -211,6 +223,46 @@ router.post('/', [
 });
 
 // PUT /api/products/:id
+// PATCH /api/products/:id/adjust-stock  { delta: +5 | -3 }
+// Changes stock relative to the current value in one atomic update, so a
+// sale made at the same moment is never overwritten by a stale full-product PUT.
+router.patch('/:id/adjust-stock', [
+  param('id').isMongoId().withMessage('Invalid product ID'),
+  body('delta')
+    .isInt({ min: -1000000, max: 1000000 }).withMessage('Adjustment must be a whole number')
+    .bail()
+    .custom(v => parseInt(v, 10) !== 0).withMessage('Adjustment cannot be zero'),
+  body('reason').optional().trim().isLength({ max: 200 }),
+  validate,
+], async (req, res) => {
+  try {
+    const delta = parseInt(req.body.delta, 10);
+    const filter = { _id: req.params.id, userId: req.user._id };
+    // Removing stock must never take it below zero
+    if (delta < 0) filter.stock = { $gte: -delta };
+
+    const product = await Product.findOneAndUpdate(
+      filter,
+      { $inc: { stock: delta, quantity: delta } },
+      { new: true }
+    );
+
+    if (!product) {
+      const existing = await Product.findOne({ _id: req.params.id, userId: req.user._id }).select('stock');
+      if (!existing) return res.status(404).json({ message: 'Product not found.' });
+      return res.status(400).json({
+        message: `Cannot remove ${-delta}: only ${existing.stock || 0} in stock.`,
+        code: 'INSUFFICIENT_STOCK',
+        stock: existing.stock || 0,
+      });
+    }
+
+    res.json(product);
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to adjust stock.' });
+  }
+});
+
 router.put('/:id', [
   param('id').isMongoId().withMessage('Invalid product ID'),
   body('productName').optional().trim().notEmpty().isLength({ max: 200 }),
@@ -229,6 +281,7 @@ router.put('/:id', [
   body('purchaseExchangeRate').optional({ values: 'falsy' }).isFloat({ gt: 0 }),
   body('targetMargin').optional({ values: 'falsy' }).isFloat({ min: 0 }),
   body('priceReviewRequired').optional().isBoolean(),
+  body('stockBefore').optional().isInt({ min: 0 }).withMessage('stockBefore must be a non-negative integer'),
   validate,
 ], async (req, res) => {
   try {
@@ -269,7 +322,15 @@ router.put('/:id', [
     if (barcode !== undefined) product.barcode = barcode ? String(barcode).trim() : undefined;
     if (costPrice !== undefined) product.costPrice = newCost;
     if (sellingPrice !== undefined) product.sellingPrice = newSell;
-    if (quantity !== undefined) product.quantity = parseInt(quantity);
+    // When the client says which stock value it started from, stock is changed
+    // by the difference (atomic $inc below) instead of overwritten. Otherwise a
+    // sale made while the form was open would be silently undone.
+    const relativeStock = req.body.stockBefore !== undefined && (stock !== undefined || quantity !== undefined);
+    const stockDelta = relativeStock
+      ? parseInt(stock !== undefined ? stock : quantity, 10) - parseInt(req.body.stockBefore, 10)
+      : 0;
+
+    if (quantity !== undefined && !relativeStock) product.quantity = parseInt(quantity);
     if (unitType !== undefined) product.unitType = unitType;
     if (productImageUrl !== undefined) product.productImageUrl = productImageUrl;
     if (pricingMode !== undefined) product.pricingMode = pricingMode;
@@ -288,8 +349,8 @@ router.put('/:id', [
       const effectiveRate = activeRate?.rate || product.purchaseExchangeRate || 1;
 
       product.currentReplacementCost = exchangeRateService.roundPrice(product.baseCost * effectiveRate, settings.roundingRule);
-      product.suggestedSellingPrice = exchangeRateService.roundPrice(
-        product.currentReplacementCost * (1 + (product.targetMargin || 15) / 100),
+      product.suggestedSellingPrice = exchangeRateService.roundPriceUp(
+        product.currentReplacementCost * (1 + exchangeRateService.marginOrDefault(product.targetMargin) / 100),
         settings.roundingRule
       );
 
@@ -312,10 +373,30 @@ router.put('/:id', [
       return res.status(400).json({ message: 'Expiration date is required for food items.' });
     }
     
-    if (stock !== undefined) product.stock = parseInt(stock);
+    if (stock !== undefined && !relativeStock) product.stock = parseInt(stock);
     if (lowStockThreshold !== undefined) product.lowStockThreshold = parseInt(lowStockThreshold);
 
     await product.save();
+
+    if (stockDelta !== 0) {
+      const filter = { _id: product._id, userId: req.user._id };
+      if (stockDelta < 0) filter.stock = { $gte: -stockDelta };
+      const adjusted = await Product.findOneAndUpdate(
+        filter,
+        { $inc: { stock: stockDelta, quantity: stockDelta } },
+        { new: true }
+      );
+      if (!adjusted) {
+        const current = await Product.findById(product._id);
+        return res.status(409).json({
+          message: `Your other changes were saved, but stock was not: only ${current?.stock ?? 0} left now (sales were made while you were editing).`,
+          code: 'STOCK_CHANGED',
+          product: current,
+        });
+      }
+      product.stock = adjusted.stock;
+      product.quantity = adjusted.quantity;
+    }
 
     // If selling price was manually updated, create an audit record
     if (sellingPrice !== undefined && oldSellingPrice !== newSell) {

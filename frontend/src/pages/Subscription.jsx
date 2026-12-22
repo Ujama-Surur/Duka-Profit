@@ -218,6 +218,7 @@ export default function Subscription() {
                     type="text"
                     className="form-input"
                     placeholder="DUKA-XXXX-XXXX-XXXX"
+                    aria-label="License key"
                     value={legacyKey}
                     onChange={(e) => setLegacyKey(e.target.value)}
                     disabled={redeemingKey}

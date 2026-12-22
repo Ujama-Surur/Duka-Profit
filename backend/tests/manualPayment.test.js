@@ -263,6 +263,32 @@ describe('Manual Payment & License Issuing Flow', () => {
     }
   });
 
+  test('MoMo shows a phone number or a Pay Code, never a placeholder beside a real one', () => {
+    const { getPaymentInstructions } = require('../config/plans');
+    const names = ['MOMO_PHONE', 'MOMO_PAY_CODE', 'MOMO_RECIPIENT_NAME'];
+    const saved = names.map((n) => process.env[n]);
+    try {
+      process.env.MOMO_PHONE = '+250780000001';
+      process.env.MOMO_RECIPIENT_NAME = 'Test Owner';
+      delete process.env.MOMO_PAY_CODE;
+      let { momo } = getPaymentInstructions();
+      assert.equal(momo.phone, '+250780000001');
+      assert.equal(momo.code, undefined);
+      assert.equal(momo.accountName, 'Test Owner');
+      assert.match(momo.ussdGuide, /PHONE/);
+
+      process.env.MOMO_PAY_CODE = '123456';
+      ({ momo } = getPaymentInstructions());
+      assert.equal(momo.code, '123456');
+      assert.equal(momo.phone, undefined);
+    } finally {
+      names.forEach((n, i) => {
+        if (saved[i] === undefined) delete process.env[n];
+        else process.env[n] = saved[i];
+      });
+    }
+  });
+
   test('GET /api/admin/payments rejects unauthenticated requests with 401', async () => {
     const express = require('express');
     const http = require('http');
