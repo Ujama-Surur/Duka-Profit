@@ -3,7 +3,9 @@ import toast from "react-hot-toast";
 import { useTranslation } from "react-i18next";
 import BarcodeScanner from "../components/BarcodeScanner";
 import api, { formatCurrency, offlineData } from "../utils/api";
-import { SUPPORTED_CURRENCIES, calculateReplacementCost, calculateSuggestedSellingPrice } from "../utils/currencyUtils";
+import { SUPPORTED_CURRENCIES, formatForeign, calculateReplacementCost, calculateSuggestedSellingPrice } from "../utils/currencyUtils";
+import DualPrice from "../components/DualPrice";
+import { useExchangeRate, useOnPricesUpdated } from "../utils/livePrices";
 import styles from "./Products.module.css";
 import { 
   Package, Search, Trash2, Save, Utensils, Smartphone, Shirt, Home, 
@@ -78,6 +80,18 @@ export default function Products() {
     }
   }, [showModal, confirmDelete, showScanner]);
 
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(async () => {
+    loadCurrencyInfo();
+    const fresh = await loadProducts();
+    const current = editItem && fresh?.find((p) => p._id === editItem._id);
+    if (!current || current.sellingPrice === editItem.sellingPrice) return;
+    // An open edit form shows the new price, unless the price is being edited
+    const before = editItem.sellingPrice ? editItem.sellingPrice.toString() : "";
+    setEditItem((prev) => (prev?._id === current._id ? { ...prev, sellingPrice: current.sellingPrice } : prev));
+    setForm((prev) => (prev.sellingPrice === before ? { ...prev, sellingPrice: current.sellingPrice.toString() } : prev));
+  });
+
   const loadCurrencyInfo = async () => {
     try {
       const [settingsRes, rateRes] = await Promise.all([
@@ -150,6 +164,7 @@ export default function Products() {
       const { data } = await api.get("/products");
       setProducts(data);
       await offlineData.set("products", data);
+      return data;
     } catch {
       const cached = await offlineData.get("products");
       if (cached) setProducts(cached);
@@ -346,6 +361,9 @@ export default function Products() {
         // Tell the server which stock value the form started from, so it only
         // applies the change the user made and keeps sales made meanwhile.
         payload.stockBefore = editItem.stock ?? editItem.quantity ?? 0;
+        // Only send a price that was actually edited, so saving an old form
+        // cannot undo a price that moved with the exchange rate meanwhile
+        if (payload.sellingPrice === (editItem.sellingPrice || 0)) delete payload.sellingPrice;
         const { data } = await api.put(`/products/${editItem._id}`, payload);
         const next = products.map((p) => (p._id === editItem._id ? data : p));
         setProducts(next);
@@ -733,7 +751,7 @@ export default function Products() {
                   <div className={styles.priceItem}>
                     <span className={styles.priceLabel} style={{ color: 'var(--green-primary)' }}>Selling Price</span>
                     <span className={styles.priceValue} style={{ color: 'var(--green-primary)', fontSize: '15px' }}>
-                      {formatCurrency(product.sellingPrice || 0)}
+                      <DualPrice amount={product.sellingPrice || 0} rateInfo={rateInfo} />
                     </span>
                   </div>
                 </div>
@@ -941,6 +959,11 @@ export default function Products() {
                       }))
                     }
                   />
+                  {rateInfo && parseFloat(form.sellingPrice) > 0 && (
+                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      ≈ {formatForeign(parseFloat(form.sellingPrice) / rateInfo.rate, rateInfo.foreign)}
+                    </span>
+                  )}
                   {errors.sellingPrice && (
                     <span className="form-error" role="alert">{errors.sellingPrice}</span>
                   )}
@@ -974,7 +997,7 @@ export default function Products() {
                     value={form.pricingMode || 'fixed'}
                     onChange={(e) => setForm(prev => ({ ...prev, pricingMode: e.target.value }))}
                   >
-                    <option value="fixed">Fixed Price (Manual pricing in {currencySettings?.sellingCurrency || 'Local Currency'})</option>
+                    <option value="fixed">Fixed Price (You set it in {currencySettings?.sellingCurrency || 'local currency'}; it moves with the exchange rate)</option>
                     <option value="currency_linked">Currency-Linked (Auto-recalculates cost & suggested price via exchange rate)</option>
                     <option value="replacement_protected">Replacement-Protected (Alerts when price drops below replacement cost)</option>
                   </select>

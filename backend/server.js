@@ -43,6 +43,9 @@ const io = new Server(server, {
   transports: ["websocket", "polling"],
 });
 
+// Lets routes push updates to a shop's open screens
+app.set("io", io);
+
 // Store connected scanner devices
 const connectedScanners = new Map();
 

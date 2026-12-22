@@ -7,6 +7,12 @@ const exchangeRateService = require('../services/exchangeRateService');
 
 const router = express.Router();
 
+// Tell every open screen of this shop (other tabs, tills, phones) to reload
+// its prices. Best effort: the change itself is already saved.
+const announcePrices = (req) => {
+  req.app.get('io')?.to(`merchant_${req.user._id}`).emit('prices:updated', { at: Date.now() });
+};
+
 // All currency routes require authentication
 router.use(protect);
 
@@ -102,6 +108,7 @@ router.post('/rate', [
       notes: req.body.notes,
     });
 
+    announcePrices(req);
     res.status(201).json(result);
   } catch (err) {
     console.error('Error saving exchange rate:', err);
@@ -158,6 +165,7 @@ router.post('/apply-prices', [
       req.user
     );
 
+    if (result.successCount > 0) announcePrices(req);
     res.json(result);
   } catch (err) {
     console.error('Error applying price approvals:', err);
@@ -204,6 +212,7 @@ router.post('/batch-sync-rates', [
 ], async (req, res) => {
   try {
     const result = await exchangeRateService.reconcileOfflineRates(req.user._id, req.body.rates, req.user);
+    if (result.synced > 0) announcePrices(req);
     res.json(result);
   } catch (err) {
     console.error('Offline rate sync error:', err);

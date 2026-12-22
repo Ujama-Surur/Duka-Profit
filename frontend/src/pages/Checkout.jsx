@@ -2,6 +2,8 @@ import { escapeHtml } from '../utils/escapeHtml';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
 import BarcodeScanner from '../components/BarcodeScanner';
 import RemoteScannerPairing from '../components/RemoteScannerPairing';
@@ -115,11 +117,27 @@ export default function Checkout() {
     loadSalesHistory();
   }, []);
 
+  const rateInfo = useExchangeRate();
+  // The exchange rate moved: reload prices, including items already in the cart
+  useOnPricesUpdated(async () => {
+    const fresh = await loadProducts();
+    if (!fresh) return;
+    const byId = new Map(fresh.map(p => [p._id, p]));
+    const changed = cart.some(item => byId.has(item._id) && byId.get(item._id).sellingPrice !== item.sellingPrice);
+    if (!changed) return;
+    setCart(prev => prev.map(item => {
+      const p = byId.get(item._id);
+      return p ? { ...item, sellingPrice: p.sellingPrice, costPrice: p.costPrice } : item;
+    }));
+    toast('Prices changed with the exchange rate. The cart total has been updated.', { duration: 6000 });
+  });
+
   const loadProducts = async () => {
     try {
       const { data } = await api.get('/products');
       setProducts(data);
       await offlineData.set('products', data);
+      return data;
     } catch {
       const cached = await offlineData.get('products');
       if (cached) setProducts(cached);
@@ -836,7 +854,7 @@ export default function Checkout() {
 
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
                             <span style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--green-primary)' }}>
-                              {formatCurrency(product.sellingPrice)}
+                              <DualPrice amount={product.sellingPrice} rateInfo={rateInfo} />
                             </span>
                             <span style={{
                               fontSize: '11px',
@@ -1004,7 +1022,7 @@ export default function Checkout() {
                       color: 'var(--text)'
                     }}>
                       <span>Total:</span>
-                      <span style={{ color: 'var(--green-primary)' }}>{formatCurrency(cartTotal)}</span>
+                      <span style={{ color: 'var(--green-primary)', textAlign: 'right' }}><DualPrice amount={cartTotal} rateInfo={rateInfo} /></span>
                     </div>
 
                     {/* Payment Method Selector */}

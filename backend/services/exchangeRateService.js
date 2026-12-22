@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const CurrencySettings = require('../models/CurrencySettings');
 const ExchangeRate = require('../models/ExchangeRate');
 const PriceChangeHistory = require('../models/PriceChangeHistory');
@@ -163,150 +164,304 @@ async function getCurrentRate(userId, baseCurrency = 'USD', targetCurrency = 'SS
 }
 
 /**
- * Record a new exchange rate and trigger recalculations for affected products
+ * Round a repriced selling price. Uses the shop's rounding step, but never a
+ * step bigger than 10% of the price: with a 100 step, a 50 SSP sweet would
+ * otherwise jump to 100 on a 1% rate change.
+ */
+function roundRepriced(amount, roundingRule = 'none') {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const rule = Number(roundingRule) || 0;
+  const step = [1000, 500, 100, 50, 10, 5, 1].find(s => s <= rule && s <= num / 10);
+  return roundPrice(num, step ? String(step) : 'none');
+}
+
+/**
+ * Work out a product's selling price after the rate moves from oldRate to newRate.
+ *
+ * The price moves by the same percentage as the rate. `rateAnchor` remembers
+ * the exact (unrounded) foreign price behind the last automatic price, so
+ * rounding never builds up over many changes, and correcting a mistyped rate
+ * brings (rounded) prices back to where they were. A price edited since then no longer matches
+ * the anchor, and the edited price becomes the new starting point.
+ *
+ * A fall to or below cost price is not applied: the price is held.
+ * Returns null when the product has no price to move.
+ */
+function computeRepricedValue(product, { pair, oldRate, newRate, roundingRule }) {
+  const current = Number(product.sellingPrice);
+  if (!(current > 0) || !(oldRate > 0) || !(newRate > 0)) return null;
+
+  const anchor = product.rateAnchor;
+  const anchorValid = anchor && anchor.pair === pair && anchor.localPrice === current && anchor.foreignPrice > 0;
+  const foreignPrice = anchorValid ? anchor.foreignPrice : current / oldRate;
+
+  let price = oldRate === newRate ? current : roundRepriced(foreignPrice * newRate, roundingRule);
+  if (!(price > 0)) price = current;
+  // Rounding must not push a price the opposite way to the rate
+  if ((newRate > oldRate && price < current) || (newRate < oldRate && price > current)) price = current;
+
+  const cost = Number(product.costPrice) || 0;
+  const held = price < current && cost > 0 && price <= cost;
+  if (held) price = current;
+
+  return { price, held, rateAnchor: { pair, foreignPrice, localPrice: price } };
+}
+
+/**
+ * The rate of the shop's own currency pair: the active one, or the one in
+ * force at a past date. Returns { pair, rate }; rate is null when none was set.
+ */
+async function getShopRate(userId, at = null) {
+  const settings = await getCurrencySettings(userId);
+  const base = settings.baseCurrency || 'USD';
+  const target = settings.sellingCurrency || 'SSP';
+  const found = await ExchangeRate.findOne({
+    userId,
+    baseCurrency: base,
+    targetCurrency: target,
+    ...(at ? { effectiveDate: { $lte: at } } : { status: 'active' }),
+  }).sort({ effectiveDate: -1 }).lean();
+  return { pair: `${base}/${target}`, rate: found?.rate || null };
+}
+
+/**
+ * The selling price an order line should set today. Its price was entered at
+ * `orderRate`; if the rate has moved since, the price moves with it, like
+ * every product price did. Without both rates the entered price is used.
+ */
+function repriceOrderLine(item, { orderRate, currentRate, roundingRule }) {
+  const comparable = orderRate?.rate && currentRate?.rate && orderRate.pair === currentRate.pair;
+  const moved = comparable && computeRepricedValue(
+    { sellingPrice: item.sellingPrice, costPrice: item.buyingPrice },
+    { pair: currentRate.pair, oldRate: orderRate.rate, newRate: currentRate.rate, roundingRule }
+  );
+  return moved ? { price: moved.price, held: moved.held } : { price: item.sellingPrice, held: false };
+}
+
+/**
+ * Run `work` so that either all of its writes are kept or none are.
+ * Uses a MongoDB transaction. A standalone MongoDB (a local install without a
+ * replica set) has none, so there each write registers an undo step instead.
+ */
+async function runAllOrNothing(work) {
+  try {
+    return await mongoose.connection.transaction(session => work(session, () => {}));
+  } catch (err) {
+    const unsupported = err?.code === 20 || /Transaction numbers are only allowed/i.test(err?.message || '');
+    if (!unsupported) throw err;
+  }
+
+  const undoSteps = [];
+  try {
+    return await work(null, step => undoSteps.push(step));
+  } catch (err) {
+    for (const undo of undoSteps.reverse()) {
+      await undo().catch(e => console.error('Exchange rate rollback error:', e));
+    }
+    throw err;
+  }
+}
+
+/**
+ * Record a new exchange rate and move the shop's selling prices with it.
+ * The rate, every product price and the price history are saved together:
+ * if any of it fails, none of it is kept.
  */
 async function saveRate(userId, { baseCurrency, targetCurrency, rate, source = 'manual', user = null, offlineSyncId = null, effectiveDate = null, notes = '' }) {
-  const numericRate = parseFloat(rate);
-  if (isNaN(numericRate) || numericRate <= 0) {
+  const numericRate = Number(rate === '' || rate === null ? NaN : rate);
+  if (!Number.isFinite(numericRate) || numericRate < 0.000001) {
     throw new Error('Exchange rate must be a strictly positive number.');
   }
 
   const base = String(baseCurrency || 'USD').toUpperCase().trim();
   const target = String(targetCurrency || 'SSP').toUpperCase().trim();
-
-  // Find existing active rate to compute previous rate & change %
-  const currentActive = await ExchangeRate.findOne({
-    userId,
-    baseCurrency: base,
-    targetCurrency: target,
-    status: 'active',
-  }).sort({ effectiveDate: -1 });
-
-  let previousRate = null;
-  let changePercent = 0;
-
-  if (currentActive) {
-    previousRate = currentActive.rate;
-    if (previousRate > 0) {
-      changePercent = parseFloat((((numericRate - previousRate) / previousRate) * 100).toFixed(2));
-    }
-    // Mark previous active rate as superseded
-    currentActive.status = 'superseded';
-    await currentActive.save();
+  if (base === target) {
+    throw new Error('Choose two different currencies in Settings before setting a rate.');
   }
 
-  // Create new active rate record
-  const newRate = await ExchangeRate.create({
-    userId,
-    baseCurrency: base,
-    targetCurrency: target,
-    rate: numericRate,
-    previousRate,
-    changePercent,
-    source,
-    status: 'active',
-    createdBy: user?._id || userId,
-    offlineSyncId: offlineSyncId || null,
-    effectiveDate: effectiveDate ? new Date(effectiveDate) : new Date(),
-    notes,
+  // Creates the default settings if needed, outside the transaction
+  const settings = await getCurrencySettings(userId);
+
+  const { newRate, summary } = await runAllOrNothing(async (session, onUndo) => {
+    const currentActive = await ExchangeRate.findOne({
+      userId,
+      baseCurrency: base,
+      targetCurrency: target,
+      status: 'active',
+    }).sort({ effectiveDate: -1 }).session(session);
+
+    const previousRate = currentActive?.rate || null;
+    const changePercent = previousRate
+      ? parseFloat((((numericRate - previousRate) / previousRate) * 100).toFixed(2))
+      : 0;
+
+    if (currentActive) {
+      onUndo(() => ExchangeRate.updateOne({ _id: currentActive._id }, { $set: { status: 'active' } }));
+      await ExchangeRate.updateOne({ _id: currentActive._id }, { $set: { status: 'superseded' } }, { session });
+    }
+
+    const rateDoc = new ExchangeRate({
+      userId,
+      baseCurrency: base,
+      targetCurrency: target,
+      rate: numericRate,
+      previousRate,
+      changePercent,
+      source,
+      status: 'active',
+      createdBy: user?._id || userId,
+      offlineSyncId: offlineSyncId || null,
+      effectiveDate: effectiveDate ? new Date(effectiveDate) : new Date(),
+      notes,
+    });
+    onUndo(() => ExchangeRate.deleteOne({ _id: rateDoc._id }));
+    await rateDoc.save({ session });
+
+    onUndo(() => CurrencySettings.updateOne({ _id: settings._id }, { $set: { lastRateUpdateAt: settings.lastRateUpdateAt } }));
+    await CurrencySettings.updateOne(
+      { _id: settings._id },
+      { $set: { lastRateUpdateAt: rateDoc.effectiveDate } },
+      { session }
+    );
+
+    const result = await recalculateProductCosts(userId, base, target, numericRate, {
+      previousRate, settings, session, onUndo, user,
+    });
+    return { newRate: rateDoc, summary: result };
   });
-
-  // Update last rate timestamp in settings
-  await CurrencySettings.findOneAndUpdate(
-    { userId },
-    { $set: { lastRateUpdateAt: newRate.effectiveDate } },
-    { upsert: true }
-  );
-
-  // Recalculate replacement costs and review flags for products
-  const impactedSummary = await recalculateProductCosts(userId, base, target, numericRate);
 
   return {
     rate: newRate,
-    impactedProductsCount: impactedSummary.impactedCount,
-    belowReplacementCount: impactedSummary.belowReplacementCount,
+    impactedProductsCount: summary.impactedCount,
+    belowReplacementCount: summary.belowReplacementCount,
+    pricesUpdatedCount: summary.pricesUpdatedCount,
+    pricesHeldCount: summary.pricesHeldCount,
   };
 }
 
 /**
- * Recalculate replacement costs for products tied to this currency pair
- * CRITICAL RULE: Never automatically modify selling prices!
+ * Apply a rate to the shop's products.
+ *
+ * - The shop's own pair (Settings) moves the selling price of every active
+ *   product by the same percentage as the rate, whatever its pricing mode.
+ *   The first rate ever set has nothing to compare with, so it moves nothing.
+ * - Products with a cost in `baseCurrency` also get a new replacement cost
+ *   and suggested price.
  */
-async function recalculateProductCosts(userId, baseCurrency, targetCurrency, rate) {
-  const settings = await getCurrencySettings(userId);
-  const roundingRule = settings.roundingRule || '100';
-  const minProtectionMargin = settings.minProtectionMargin || 0;
+async function recalculateProductCosts(userId, baseCurrency, targetCurrency, rate, {
+  previousRate = null, settings = null, session = null, onUndo = () => {}, user = null,
+} = {}) {
+  const config = settings || await getCurrencySettings(userId);
+  const roundingRule = config.roundingRule || '100';
+  const minProtectionMargin = config.minProtectionMargin || 0;
+  const pair = `${baseCurrency}/${targetCurrency}`;
+  const movePrices =
+    previousRate > 0 && previousRate !== rate &&
+    pair === `${config.baseCurrency || 'USD'}/${config.sellingCurrency || 'SSP'}`;
 
-  // Find all active products for this user configured with baseCurrency
-  const products = await Product.find({
-    userId,
-    isActive: true,
-    $or: [
-      { currency: baseCurrency },
-      { baseCost: { $gt: 0 } },
-      { pricingMode: { $in: ['currency_linked', 'replacement_protected'] } },
-    ],
-  });
+  const products = await Product.find({ userId, isActive: true }).session(session).lean();
 
   let impactedCount = 0;
   let belowReplacementCount = 0;
+  let pricesUpdatedCount = 0;
+  let pricesHeldCount = 0;
+  const updates = [];
+  const undoUpdates = [];
+  const history = [];
+  const now = new Date();
 
   for (const product of products) {
-    try {
-      // Ensure product currency matches baseCurrency (defaulting to baseCurrency if currency is not explicitly specified)
-      const prodCurrency = (product.currency || baseCurrency).toUpperCase();
-      if (prodCurrency !== baseCurrency) {
-        continue;
+    const set = {};
+    const currentPrice = Number(product.sellingPrice) || 0;
+    const moved = movePrices
+      ? computeRepricedValue(product, { pair, oldRate: previousRate, newRate: rate, roundingRule })
+      : null;
+    const sellingPrice = moved ? moved.price : currentPrice;
+
+    if (moved) {
+      set.rateAnchor = moved.rateAnchor;
+      if (moved.held) pricesHeldCount++;
+      if (sellingPrice !== currentPrice) {
+        set.sellingPrice = sellingPrice;
+        pricesUpdatedCount++;
       }
+      // Only a held price needs a decision; costs below may still raise the flag
+      set.priceReviewRequired = moved.held;
+    }
 
-      const numericBaseCost = parseFloat(product.baseCost || 0);
-      if (numericBaseCost > 0) {
-        const calculatedReplacement = roundPrice(numericBaseCost * rate, roundingRule);
-        const targetMargin = marginOrDefault(product.targetMargin);
-        // Suggested selling price = replacement cost * (1 + margin / 100), rounded up
-        const calculatedSuggested = roundPriceUp(calculatedReplacement * (1 + targetMargin / 100), roundingRule);
+    const baseCost = Number(product.baseCost) || 0;
+    const costCurrency = String(product.currency || baseCurrency).toUpperCase();
+    if (baseCost > 0 && costCurrency === baseCurrency) {
+      const replacementCost = roundPrice(baseCost * rate, roundingRule);
+      const suggested = roundPriceUp(replacementCost * (1 + marginOrDefault(product.targetMargin) / 100), roundingRule);
 
-        const currentSelling = parseFloat(product.sellingPrice || 0);
+      const isBelowReplacement = sellingPrice < replacementCost;
+      const isBelowSafeMargin = sellingPrice < replacementCost * (1 + minProtectionMargin / 100);
+      // A price that just moved with the rate is up to date; only prices that
+      // did not move are compared with the suggestion
+      const isCurrencyLinkedDiscrepancy =
+        !moved && product.pricingMode === 'currency_linked' && sellingPrice !== suggested;
 
-        // Check if price review is required:
-        // Condition 1: Selling price is below current replacement cost
-        const isBelowReplacement = currentSelling < calculatedReplacement;
+      set.currentReplacementCost = replacementCost;
+      set.suggestedSellingPrice = suggested;
+      set.priceReviewRequired = Boolean(
+        moved?.held || isBelowReplacement || isBelowSafeMargin || isCurrencyLinkedDiscrepancy
+      );
+      if (isBelowReplacement) belowReplacementCount++;
+    }
 
-        // Condition 2: Configured minimum protection margin check
-        const minSafePrice = calculatedReplacement * (1 + minProtectionMargin / 100);
-        const isBelowSafeMargin = currentSelling < minSafePrice;
+    if (Object.keys(set).length === 0) continue;
+    if (set.priceReviewRequired) impactedCount++;
 
-        // Condition 3: Currency-linked mode where selling price differs from suggested price
-        const isCurrencyLinkedDiscrepancy = product.pricingMode === 'currency_linked' && currentSelling !== calculatedSuggested;
+    updates.push({ updateOne: { filter: { _id: product._id, userId }, update: { $set: set } } });
 
-        const priceReviewRequired = Boolean(isBelowReplacement || isBelowSafeMargin || isCurrencyLinkedDiscrepancy);
+    const undoSet = {};
+    const undoUnset = {};
+    for (const key of Object.keys(set)) {
+      if (product[key] === undefined) undoUnset[key] = 1;
+      else undoSet[key] = product[key];
+    }
+    undoUpdates.push({
+      updateOne: {
+        filter: { _id: product._id, userId, sellingPrice },
+        update: {
+          ...(Object.keys(undoSet).length ? { $set: undoSet } : {}),
+          ...(Object.keys(undoUnset).length ? { $unset: undoUnset } : {}),
+        },
+      },
+    });
 
-        if (priceReviewRequired) {
-          impactedCount++;
-          if (isBelowReplacement) {
-            belowReplacementCount++;
-          }
-        }
-
-        // Use updateOne to safely persist replacement cost & review flag
-        // without running full document validators on unrelated fields (e.g. historical costPrice/sellingPrice)
-        await Product.updateOne(
-          { _id: product._id },
-          {
-            $set: {
-              currentReplacementCost: calculatedReplacement,
-              suggestedSellingPrice: calculatedSuggested,
-              priceReviewRequired,
-            },
-          }
-        );
-      }
-    } catch (prodErr) {
-      console.error(`Error updating replacement cost for product ${product._id}:`, prodErr);
+    if (set.sellingPrice !== undefined) {
+      history.push({
+        _id: new mongoose.Types.ObjectId(),
+        userId,
+        productId: product._id,
+        productName: product.productName,
+        previousSellingPrice: currentPrice,
+        newSellingPrice: sellingPrice,
+        costPrice: product.costPrice || 0,
+        replacementCost: set.currentReplacementCost ?? product.currentReplacementCost ?? 0,
+        exchangeRate: rate,
+        currencyPair: pair,
+        reason: `Exchange rate changed ${pair}: ${previousRate} → ${rate}`,
+        changedBy: user?._id || userId,
+        changedAt: now,
+      });
     }
   }
 
-  return { impactedCount, belowReplacementCount };
+  // One batch for the whole shop, so a large catalogue takes a few round trips
+  if (updates.length > 0) {
+    onUndo(() => Product.bulkWrite(undoUpdates, { ordered: false }));
+    await Product.bulkWrite(updates, { session });
+  }
+  if (history.length > 0) {
+    onUndo(() => PriceChangeHistory.deleteMany({ _id: { $in: history.map(h => h._id) } }));
+    await PriceChangeHistory.insertMany(history, { session });
+  }
+
+  return { impactedCount, belowReplacementCount, pricesUpdatedCount, pricesHeldCount };
 }
 
 /**
@@ -564,6 +719,10 @@ async function reconcileOfflineRates(userId, incomingRates, user = null) {
   for (const item of incomingRates) {
     try {
       const { offlineSyncId, rate, baseCurrency, targetCurrency, timestamp } = item;
+      if (!(Number(rate) > 0) || !Number.isFinite(Number(rate))) {
+        conflicts.push({ offlineSyncId, incomingRate: rate, timestamp, reason: 'invalid_rate' });
+        continue;
+      }
       
       // Check if already processed by UUID
       if (offlineSyncId) {
@@ -645,6 +804,10 @@ module.exports = {
   roundPrice,
   roundPriceUp,
   marginOrDefault,
+  roundRepriced,
+  computeRepricedValue,
+  getShopRate,
+  repriceOrderLine,
   getCurrencySettings,
   updateCurrencySettings,
   getCurrentRate,

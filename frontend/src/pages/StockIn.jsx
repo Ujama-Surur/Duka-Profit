@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, offlineData } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import { SUPPORTED_CURRENCIES, calculateReplacementCost } from '../utils/currencyUtils';
 import BarcodeScanner from '../components/BarcodeScanner';
 import RemoteScannerPairing from '../components/RemoteScannerPairing';
@@ -41,6 +43,17 @@ export default function StockIn() {
   const [batchBaseCost, setBatchBaseCost] = useState('');
   const [batchExchangeRate, setBatchExchangeRate] = useState('');
   const [updateBatchCost, setUpdateBatchCost] = useState(false);
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(async () => {
+    try {
+      const { data: rate } = await api.get('/currency/rate/current');
+      if (rate?.rate) setCurrentRate(rate);
+      if (!existingProduct) return;
+      const { data } = await api.get('/products');
+      const fresh = data.find(p => p._id === existingProduct._id);
+      if (fresh) setExistingProduct(fresh);
+    } catch { /* offline: refreshed on the next lookup */ }
+  });
 
   useEffect(() => {
     const loadCurrencyInfo = async () => {
@@ -362,7 +375,7 @@ export default function StockIn() {
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Selling Price:</span>
-                    <span style={{ marginLeft: '8px', fontWeight: 700 }}>{formatCurrency(existingProduct.sellingPrice)}</span>
+                    <span style={{ marginLeft: '8px', fontWeight: 700 }}><DualPrice amount={existingProduct.sellingPrice} rateInfo={rateInfo} inline /></span>
                   </div>
                 </div>
 

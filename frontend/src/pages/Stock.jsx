@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate, offlineData } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import styles from './Stock.module.css';
 import { 
   Package, Search, Utensils, Smartphone, Shirt, Home, AlertTriangle, 
@@ -38,6 +40,9 @@ export default function Stock() {
   useEffect(() => {
     loadData();
   }, []);
+
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(() => loadData());
 
   const loadData = async () => {
     setLoading(true);
@@ -502,7 +507,7 @@ export default function Stock() {
                   </div>
                   <div className={styles.priceCol} style={{ paddingLeft: 8 }}>
                     <span className={styles.priceColLabel}>Retail Price</span>
-                    <span className={styles.priceColValSell}>{formatCurrency(product.sellingPrice || 0)}</span>
+                    <span className={styles.priceColValSell}><DualPrice amount={product.sellingPrice || 0} rateInfo={rateInfo} /></span>
                   </div>
                 </div>
 
@@ -587,7 +592,7 @@ export default function Stock() {
                       </td>
                       <td style={{ fontFamily: 'monospace', fontSize: 12.5 }}>{product.barcode || 'N/A'}</td>
                       <td>{formatCurrency(product.costPrice || 0)}</td>
-                      <td style={{ fontWeight: 700 }}>{formatCurrency(product.sellingPrice || 0)}</td>
+                      <td style={{ fontWeight: 700 }}><DualPrice amount={product.sellingPrice || 0} rateInfo={rateInfo} /></td>
                       <td style={{ fontWeight: 700 }}>
                         <span className={isOutOfStock ? 'text-red' : isLowStock ? 'text-yellow' : ''}>
                           {stockVal} {product.unitType || 'pieces'}

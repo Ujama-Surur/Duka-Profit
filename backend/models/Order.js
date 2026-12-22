@@ -79,6 +79,12 @@ const orderSchema = new mongoose.Schema({
     trim: true,
     maxlength: [1000, 'Notes cannot exceed 1000 characters'],
   },
+  // The shop's exchange rate when the order was made, so approving it later
+  // can bring its selling prices to the rate of that day
+  shopRate: {
+    pair: String,
+    rate: Number,
+  },
   approvedAt: Date,
   approvedBy: {
     type: mongoose.Schema.Types.ObjectId,

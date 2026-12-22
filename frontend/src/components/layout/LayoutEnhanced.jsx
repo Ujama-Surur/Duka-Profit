@@ -3,6 +3,7 @@ import { NavLink, useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext';
 import { syncPendingOperations } from '../../utils/api';
+import { startLivePrices } from '../../utils/livePrices';
 import Logo from '../common/Logo';
 import NotificationsSimple from '../NotificationsSimple';
 import SyncProblems from '../SyncProblems';
@@ -152,6 +153,9 @@ const LayoutEnhanced = () => {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  // Reload prices on open screens when a rate changes on any device
+  useEffect(() => startLivePrices(), []);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((c) => {

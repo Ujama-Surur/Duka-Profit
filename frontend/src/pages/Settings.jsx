@@ -444,7 +444,7 @@ export default function Settings() {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '20px' }}>
                     {/* Rounding Rule */}
                     <div className="form-group">
-                      <label className="form-label" htmlFor="settings-rounding-rule">Suggested Price Rounding Rule</label>
+                      <label className="form-label" htmlFor="settings-rounding-rule">Price Rounding Rule</label>
                       <select
                         id="settings-rounding-rule"
                         className="form-input"
@@ -481,7 +481,7 @@ export default function Settings() {
                   </div>
 
                   <div style={{ padding: '12px 16px', background: '#F8FAFC', borderRadius: '8px', marginBottom: '20px', fontSize: '13px', color: 'var(--text-muted)' }}>
-                    🛡️ <strong>Safety Guarantee:</strong> Duka Profit will never update customer-facing selling prices automatically. Suggested prices generated from exchange rate changes must always be reviewed and approved by you.
+                    <strong>How prices change:</strong> When you save a new exchange rate, the selling price of every product moves by the same percentage straight away. A price that would fall to or below its cost stays as it is and appears in Price Review. Past sales and receipts keep their original amounts.
                   </div>
 
                   <button type="submit" className="btn btn-primary" disabled={savingCurrency}>

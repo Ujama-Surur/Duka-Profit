@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
+const exchangeRateService = require('../services/exchangeRateService');
 const { protect } = require('../middleware/auth');
 const { requireEntitlement } = require('../middleware/subscriptionAuth');
 
@@ -102,12 +103,15 @@ router.post('/', async (req, res, next) => {
       expiryDate: item.expiryDate ? new Date(item.expiryDate) : undefined,
     }));
 
+    const shopRate = await exchangeRateService.getShopRate(req.user._id);
+
     // Retry on the (very unlikely) chance of a duplicate random order number
     for (let attempt = 1; ; attempt++) {
       try {
         const order = new Order({
           userId: req.user._id,
           items: orderItems,
+          shopRate: shopRate.rate ? shopRate : undefined,
           notes: notes ? notes.trim().slice(0, 1000) : notes,
         });
         await order.save();
@@ -161,17 +165,25 @@ router.put('/:id/approve', async (req, res, next) => {
       return res.status(409).json({ message: 'This order was already processed.' });
     }
 
-    const exchangeRateService = require('../services/exchangeRateService');
     const settings = await exchangeRateService.getCurrencySettings(req.user._id);
+    const currentRate = await exchangeRateService.getShopRate(req.user._id);
+    // Orders made before shopRate was recorded: look the rate up by date
+    const orderRate = order.shopRate?.rate
+      ? order.shopRate
+      : await exchangeRateService.getShopRate(req.user._id, order.createdAt);
     const applied = [];
 
     try {
       for (const item of order.items) {
         const product = productsById.get(String(item.product));
+        const line = exchangeRateService.repriceOrderLine(item, {
+          orderRate, currentRate, roundingRule: settings.roundingRule,
+        });
         const set = {
           costPrice: item.buyingPrice,
-          sellingPrice: item.sellingPrice,
+          sellingPrice: line.price,
         };
+        if (line.held) set.priceReviewRequired = true;
         if (item.purchaseCurrency) set.currency = item.purchaseCurrency;
         if (item.baseCost) set.baseCost = item.baseCost;
         if (item.exchangeRate) set.purchaseExchangeRate = item.exchangeRate;
@@ -193,7 +205,7 @@ router.put('/:id/approve', async (req, res, next) => {
             settings.roundingRule
           );
           if (product.pricingMode !== 'fixed') {
-            set.priceReviewRequired = set.sellingPrice < set.currentReplacementCost;
+            set.priceReviewRequired = line.held || set.sellingPrice < set.currentReplacementCost;
           }
         }
 
@@ -232,6 +244,8 @@ router.put('/:id/approve', async (req, res, next) => {
       date: order.approvedAt || new Date(),
     });
 
+    // Open tills and price lists reload the new prices
+    req.app.get('io')?.to(`merchant_${req.user._id}`).emit('prices:updated', { at: Date.now() });
     res.json(order);
   } catch (err) {
     next(err);

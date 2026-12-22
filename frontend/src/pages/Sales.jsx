@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
+import DualPrice from '../components/DualPrice';
+import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import { useAuth } from '../context/AuthContext';
 import styles from './Sales.module.css';
 import { ShoppingCart, Zap, Hash, Banknote, Coins, BarChart3, WifiOff, CheckCircle2, Printer, Utensils, Smartphone, Shirt, Home, Package, Search, SlidersHorizontal, X, Trash2 } from 'lucide-react';
@@ -65,6 +67,9 @@ export default function Sales() {
       setSelectedProduct(null);
     }
   }, [form.productId, products]);
+
+  const rateInfo = useExchangeRate();
+  useOnPricesUpdated(() => loadData());
 
   const loadData = async () => {
     try {
@@ -464,7 +469,7 @@ export default function Sales() {
                   <div style={{flex:1}}>
                     <p style={{fontFamily:'var(--font-display)',fontWeight:700}}>{selectedProduct.productName}</p>
                     <p style={{fontSize:13,color:'var(--text-muted)'}}>
-                      Cost: {formatCurrency(selectedProduct.costPrice)} → Sell: {formatCurrency(selectedProduct.sellingPrice)}
+                      Cost: {formatCurrency(selectedProduct.costPrice)} → Sell: <DualPrice amount={selectedProduct.sellingPrice} rateInfo={rateInfo} inline />
                     </p>
                     <div style={{marginTop:8,fontSize:12}}>
                       <span style={{color:'var(--text-muted)',fontWeight:600}}>Stock: </span>

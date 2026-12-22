@@ -273,6 +273,8 @@ const runSync = async () => {
       }));
       const res = await api.post('/currency/batch-sync-rates', { rates: ratePayloads });
       if (res.data.synced > 0) {
+        // Prices moved with the rate: have open screens reload them
+        window.dispatchEvent(new Event('duka:prices-updated'));
         synced += res.data.synced;
         toast.success(`Synced ${res.data.synced} offline exchange rate(s)`);
       }

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate } from '../utils/api';
+import { useOnPricesUpdated } from '../utils/livePrices';
 import { escapeHtml } from '../utils/escapeHtml';
 import styles from './InventoryOrders.module.css';
 import { 
@@ -57,6 +58,22 @@ export default function InventoryOrders() {
   useEffect(() => {
     loadData();
   }, []);
+
+  // The exchange rate moved: refresh prices, including lines in an order being
+  // written, except where a different selling price was typed
+  useOnPricesUpdated(async () => {
+    try {
+      const { data } = await api.get('/products');
+      const before = new Map(products.map(p => [p._id, p.sellingPrice || 0]));
+      const now = new Map(data.map(p => [p._id, p.sellingPrice || 0]));
+      setProducts(data);
+      setOrderItems(prev => prev.map(item =>
+        now.has(item.product) && item.sellingPrice === before.get(item.product)
+          ? { ...item, sellingPrice: now.get(item.product) }
+          : item
+      ));
+    } catch { /* offline: prices refresh on the next load */ }
+  });
 
   const loadData = async () => {
     setLoading(true);

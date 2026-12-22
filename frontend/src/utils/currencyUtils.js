@@ -20,6 +20,22 @@ export const ROUNDING_OPTIONS = [
 ];
 
 /**
+ * Format an amount in a foreign currency: 2 decimals for USD, EUR and GBP,
+ * whole units otherwise. Amounts too small for that keep 2 significant
+ * digits, so a real price never reads as 0.00.
+ */
+export function formatForeign(amount, currency) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return '—';
+  const decimals = ['USD', 'EUR', 'GBP'].includes(currency) ? 2 : 0;
+  const tooSmall = num > 0 && num < 10 ** -decimals;
+  const text = num.toLocaleString('en-US', tooSmall
+    ? { maximumSignificantDigits: 2 }
+    : { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return `${text} ${currency}`;
+}
+
+/**
  * Client-side rounding utility matching backend logic
  */
 export function roundPrice(amount, roundingRule = 'none') {

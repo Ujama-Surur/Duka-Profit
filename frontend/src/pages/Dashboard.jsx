@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useOnPricesUpdated } from '../utils/livePrices';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
@@ -55,6 +56,8 @@ export default function Dashboard() {
       clearInterval(interval);
     };
   }, []);
+
+  useOnPricesUpdated(() => loadDashboard());
 
   const loadDashboard = async () => {
     try {
