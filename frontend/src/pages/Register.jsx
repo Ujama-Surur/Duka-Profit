@@ -243,7 +243,7 @@ export default function Register() {
                 &nbsp;Creating account...
               </>
             ) : (
-              `✨ ${t("signUp")}`
+              t("signUp")
             )}
           </button>
           <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center", margin: 0 }}>

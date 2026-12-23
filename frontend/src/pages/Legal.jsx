@@ -126,6 +126,9 @@ export function Terms() {
         <li>When a paid plan ends, your account keeps your records and moves back to the free plan's limits.</li>
       </ul>
 
+      <h2>Refunds</h2>
+      <p>{business.refundPolicy}</p>
+
       <h2>Your records</h2>
       <p>
         Your shop records belong to you. You allow us to store and process them so the app can work.
