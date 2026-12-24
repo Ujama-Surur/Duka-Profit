@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import api, { offlineData } from './api';
+import { openShift } from './shifts';
+import { readJson, shopId } from './shopId';
 
 // The worker selling on this device. Workers share the shop's login and
 // identify themselves with a PIN; each sale carries the chosen worker's id.
@@ -15,19 +17,6 @@ const LOCK_MS = 5 * 60 * 1000;
 
 // Worker mode locks the screen after this long without use
 const IDLE_MS = 5 * 60 * 1000;
-
-const readJson = (key) => {
-  try {
-    return JSON.parse(localStorage.getItem(key) || 'null');
-  } catch {
-    return null;
-  }
-};
-
-const shopId = () => {
-  const user = readJson('duka_user');
-  return user?._id || user?.id || null;
-};
 
 const announce = () => window.dispatchEvent(new Event('duka:worker-changed'));
 // Changed in another tab of this device
@@ -90,7 +79,7 @@ export const lockWhenIdle = () => {
 // Added to the data of every sale
 export const saleWorker = () => {
   const worker = getCurrentWorker();
-  return worker ? { workerId: worker._id, workerName: worker.name } : {};
+  return worker ? { workerId: worker._id, workerName: worker.name, shiftKey: openShift(worker._id)?.key } : {};
 };
 
 export const cachedRoster = async () => {

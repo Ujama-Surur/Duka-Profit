@@ -69,9 +69,9 @@ describe('Worker mode rules', () => {
     assert.deepEqual(allowed.sort(), [
       'GET /api/auth/me', 'GET /api/currency/rate/current', 'GET /api/currency/settings',
       'GET /api/products', 'GET /api/products/barcode/:code', 'GET /api/sales', 'GET /api/scanner/pairing-qr',
-      'GET /api/workers/roster', 'GET /api/workers/today/:id',
+      'GET /api/shifts/current/:workerId', 'GET /api/workers/roster', 'GET /api/workers/today/:id',
       'POST /api/auth/worker-mode/exit', 'POST /api/sales', 'POST /api/sales/batch-sync',
-      'POST /api/sales/checkout', 'POST /api/workers/:id/verify',
+      'POST /api/sales/checkout', 'POST /api/workers/:id/verify', 'PUT /api/shifts/:key',
     ]);
   });
   test('other spellings of a path are not let through', () => {
@@ -101,6 +101,7 @@ describe('Workers (database)', { skip: !process.env.TEST_MONGODB_URI }, () => {
   const Worker = require('../models/Worker');
   const Product = require('../models/Product');
   const Sale = require('../models/Sale');
+  const Shift = require('../models/Shift');
   const Transaction = require('../models/Transaction');
   const shops = [];
   let server, base, shop, other, oldSecret;
@@ -131,16 +132,16 @@ describe('Workers (database)', { skip: !process.env.TEST_MONGODB_URI }, () => {
     oldSecret = process.env.JWT_SECRET;
     process.env.JWT_SECRET = 'workers-test-secret';
     await mongoose.connect(process.env.TEST_MONGODB_URI);
-    await Promise.all([Worker.init(), Sale.init()]);
+    await Promise.all([Worker.init(), Sale.init(), Shift.init()]);
     const app = express();
     app.use(express.json());
-    for (const r of ['auth', 'workers', 'sales', 'products', 'reports', 'dashboard', 'transactions']) app.use(`/api/${r}`, require(`../routes/${r}`));
+    for (const r of ['auth', 'workers', 'sales', 'products', 'reports', 'dashboard', 'transactions', 'shifts']) app.use(`/api/${r}`, require(`../routes/${r}`));
     server = app.listen(0, '127.0.0.1');
     await new Promise((resolve) => server.once('listening', resolve));
     base = `http://127.0.0.1:${server.address().port}/api`;
   });
   after(async () => {
-    await Promise.all([Worker, Product, Sale, Transaction].map((m) => m.deleteMany({ userId: { $in: shops } })));
+    await Promise.all([Worker, Product, Sale, Shift, Transaction].map((m) => m.deleteMany({ userId: { $in: shops } })));
     await User.deleteMany({ _id: { $in: shops } });
     await mongoose.disconnect();
     server.closeAllConnections();
@@ -313,7 +314,7 @@ describe('Workers (database)', { skip: !process.env.TEST_MONGODB_URI }, () => {
 
     // Everything else is refused
     for (const [method, url, body] of [
-      ['GET', '/reports'], ['GET', '/dashboard'], ['GET', '/transactions'], ['GET', '/workers'], ['GET', '/workers/results'],
+      ['GET', '/reports'], ['GET', '/dashboard'], ['GET', '/transactions'], ['GET', '/workers'], ['GET', '/workers/results'], ['GET', '/shifts'],
       ['PUT', `/workers/${aline._id}`, { pin: '739164' }], ['POST', '/workers', { name: 'X', pin: '739164' }],
       ['DELETE', `/sales/${ownerSale.data._id}`], ['GET', '/sales/voided'], ['PUT', `/products/${productId}`, { sellingPrice: 1 }],
       ['PUT', '/auth/profile', { email: 'x@example.com' }], ['PUT', '/auth/change-password', { currentPassword: 'QaTest!2345', newPassword: 'abcdef1' }],
@@ -334,6 +335,70 @@ describe('Workers (database)', { skip: !process.env.TEST_MONGODB_URI }, () => {
     // Changing the account password ends worker mode on every device
     await User.updateOne({ _id: shop.id }, { passwordChangedAt: new Date(Date.now() + 2000) });
     assert.equal((await device('GET', '/products')).status, 401);
+  });
+
+  test('shifts: expected cash, difference, cancelled and late offline sales', async () => {
+    const aline = await addWorker(shop, 'Aline');
+    const p = await Product.create({ userId: shop.id, productName: 'Sugar', costPrice: 60, sellingPrice: 100, stock: 100 });
+    const productId = String(p._id);
+    const shiftKey = 'shift-aline-1';
+    const seller = { workerId: aline._id, shiftKey };
+    const sell = async (quantity, extra) => (await shop.call('POST', '/sales', { productId, quantity, ...seller, ...extra })).data;
+    const put = (key, data, by = shop) => by.call('PUT', `/shifts/${key}`, { workerId: aline._id, openingCash: 1000, ...data });
+    const list = async () => (await shop.call('GET', '/shifts')).data;
+
+    assert.equal((await put(shiftKey, {})).status, 201);
+    assert.equal((await put(shiftKey, {})).status, 200); // repeated request
+    const second = await put('shift-aline-2', {});
+    assert.deepEqual([second.status, second.data.code, second.data.shift.key], [409, 'SHIFT_OPEN', shiftKey]);
+
+    await sell(2);
+    await shop.call('POST', '/sales/checkout', { items: [{ productId, quantity: 3 }], ...seller });
+    await sell(4, { paymentMethod: 'momo' });
+    const early = await sell(5);
+    await shop.call('DELETE', `/sales/${early._id}`);
+    const late = await sell(1);
+    await sell(6, { shiftKey: undefined }); // sold with no shift
+    let r = await list();
+    assert.deepEqual([r.shifts[0].isOpen, r.shifts[0].expectedCash, r.shifts[0].difference, r.cashOutsideShifts], [true, 1600, null, 600]);
+
+    const end = await put(shiftKey, { closingCash: 1550, note: ' Bought bread ' });
+    assert.equal(end.status, 200);
+    assert.ok(!JSON.stringify(end.data).match(/expected|difference/)); // counted blind
+    assert.equal((await put(shiftKey, { closingCash: 1550 })).data.alreadyEnded, false);
+    assert.equal((await put(shiftKey, { closingCash: 1600 })).data.alreadyEnded, true); // count can't be changed
+    await shop.call('DELETE', `/sales/${late._id}`); // cancelled after the count
+    r = await list();
+    const s = r.shifts[0];
+    assert.deepEqual([s.cashSales, s.expectedCash, s.closingCash, s.difference, s.note, s.sales], [600, 1600, 1550, -50, 'Bought bread', 4]);
+
+    // An offline sale of that shift arrives after it ended
+    await shop.call('POST', '/sales/batch-sync', { sales: [{ productId, quantity: 1, ...seller, offlineSyncId: 'late-1', soldAt: new Date(Date.now() - 1000) }] });
+    assert.equal((await list()).shifts[0].difference, -150);
+
+    // A whole shift worked offline is recorded in one request
+    const opened = new Date(Date.now() - 3600000).toISOString();
+    const offline = await put('shift-offline', { openingCash: 0, closingCash: 0, openedAt: opened, closedAt: new Date(Date.now() - 60000).toISOString() });
+    assert.deepEqual([offline.status, offline.data.openedAt, offline.data.isOpen], [201, opened, false]);
+
+    // Others, and bad amounts
+    assert.equal((await put('shift-aline-9', {}, other)).status, 404);
+    assert.deepEqual((await other.call('GET', '/shifts')).data.shifts, []);
+    for (const bad of [{ openingCash: -1 }, { openingCash: 'x' }, { closingCash: -5 }, { closingCash: null }]) assert.equal((await put('shift-aline-3', bad)).status, 400, JSON.stringify(bad));
+  });
+
+  test('shifts: a worker device cannot pose as the owner; two starts at once give one shift', async () => {
+    const [aline, eric] = await Promise.all([addWorker(shop, 'Aline'), addWorker(shop, 'Eric')]);
+    const starts = await Promise.all(Array.from({ length: 8 }, (_, i) => shop.call('PUT', `/shifts/race-shift-${i}`, { workerId: aline._id, openingCash: 5 })));
+    assert.deepEqual(starts.map((x) => x.status).sort(), [201, 409, 409, 409, 409, 409, 409, 409]);
+    const device = asDevice((await shop.call('POST', '/auth/worker-mode')).data.token);
+    assert.equal((await device('PUT', '/shifts/shift-eric-1', { workerId: eric._id, openingCash: 10 })).status, 201);
+    const cur = (await device('GET', `/shifts/current/${eric._id}`)).data;
+    assert.deepEqual([cur.shift.key, cur.othersOpen], ['shift-eric-1', ['Aline']]);
+    await device('PUT', '/shifts/shift-eric-1', { workerId: eric._id, openingCash: 10, closingCash: 10, byOwner: true });
+    await shop.call('PUT', `/shifts/${starts.find((x) => x.status === 201).data.key}`, { workerId: aline._id, openingCash: 5, closingCash: 5, byOwner: true });
+    const rows = (await shop.call('GET', '/shifts')).data.shifts;
+    assert.deepEqual(rows.map((x) => [x.workerName, x.closedByOwner]).sort(), [['Aline', true], ['Eric', false]]);
   });
 
   test('a missing, invalid or foreign worker never blocks a sale', async () => {

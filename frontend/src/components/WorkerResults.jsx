@@ -1,19 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { format } from 'date-fns';
 import api, { formatCurrency } from '../utils/api';
+import Figure from './Figure';
+import WorkerShifts from './WorkerShifts';
 import tabs from '../pages/Reports.module.css';
 
 const PERIODS = ['today', 'week', 'month', 'custom'];
 const METHODS = ['cash', 'momo', 'card', 'bank', 'credit'];
 const isoToday = () => format(new Date(), 'yyyy-MM-dd');
-
-const Figure = ({ label, value, color }) => (
-  <div style={{ minWidth: 0 }}>
-    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</div>
-    <div style={{ fontWeight: 700, fontSize: 16, color, overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>{value}</div>
-  </div>
-);
 
 // What each worker sold in a period. `version` changes when the list of
 // workers was edited, so names are loaded again.
@@ -27,18 +22,20 @@ export default function WorkerResults({ version }) {
 
   const badDates = period === 'custom' && (!from || !to || from > to);
 
+  const params = useMemo(() => (period === 'custom' ? { period, from, to } : { period }), [period, from, to]);
+
   useEffect(() => {
     if (badDates) return undefined;
     let stale = false; // a slow answer for an earlier period must not win
     setState({ status: 'loading' });
-    api.get('/workers/results', { params: period === 'custom' ? { period, from, to } : { period } })
+    api.get('/workers/results', { params })
       .then(({ data }) => !stale && setState({ status: 'ready', rows: data.rows }))
       .catch((err) => !stale && setState({
         status: 'failed',
         message: err.response?.status === 400 ? err.response.data?.message : null,
       }));
     return () => { stale = true; };
-  }, [period, from, to, badDates, version, attempt]);
+  }, [params, badDates, version, attempt]);
 
   return (
     <section aria-label={t('workerResults')} style={{ display: 'grid', gap: 12 }}>
@@ -110,6 +107,8 @@ export default function WorkerResults({ version }) {
           <p className="form-hint">{t('workerResultsHint')}</p>
         </>
       )}
+
+      {!badDates && <WorkerShifts params={params} />}
     </section>
   );
 }

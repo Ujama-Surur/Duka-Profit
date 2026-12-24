@@ -9,6 +9,7 @@ import NotificationsSimple from '../NotificationsSimple';
 import SyncProblems from '../SyncProblems';
 import WorkerSwitcher from '../WorkerSwitcher';
 import WorkerLock from '../WorkerLock';
+import ShiftBar from '../ShiftBar';
 import { useCurrentWorker } from '../../utils/workers';
 import { useInstallPrompt } from '../../utils/pwaInstall';
 import styles from './LayoutEnhanced.module.css';
@@ -364,6 +365,7 @@ const LayoutEnhanced = () => {
 
         <div className={styles.content}>
           <div className={styles.contentInner}>
+            {(hasPremiumAccess || workerMode) && ['/checkout', '/sales'].includes(location.pathname) && <ShiftBar />}
             <Outlet />
           </div>
         </div>

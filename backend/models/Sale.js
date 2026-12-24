@@ -91,6 +91,8 @@ const saleSchema = new mongoose.Schema({
     ref: 'Worker',
   },
   workerName: String,
+  // The worker's shift, when one was open (see models/Shift.js)
+  shiftKey: String,
   offlineSyncId: {
     type: String,
     sparse: true,
@@ -109,6 +111,7 @@ const saleSchema = new mongoose.Schema({
 // Indexes for fast time-range queries
 saleSchema.index({ userId: 1, createdAt: -1 });
 saleSchema.index({ userId: 1, productId: 1, createdAt: -1 });
+saleSchema.index({ userId: 1, shiftKey: 1 });
 saleSchema.index(
   { userId: 1, offlineSyncId: 1 },
   {

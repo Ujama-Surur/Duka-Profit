@@ -65,10 +65,12 @@ async function verifyPin(userId, workerId, pin, now = new Date()) {
 // Fields to store on a sale. The name is copied so the sale stays readable.
 // An unknown worker never blocks a sale: it is recorded without a name. A
 // switched-off worker is accepted, as an offline sale can arrive days later.
-async function saleWorkerFields(userId, workerId) {
+async function saleWorkerFields(userId, { workerId, shiftKey }) {
   if (typeof workerId !== 'string' || !mongoose.isObjectIdOrHexString(workerId)) return {};
   const worker = await Worker.findOne({ _id: workerId, userId }).select('name').lean();
-  return worker ? { workerId: worker._id, workerName: worker.name } : {};
+  if (!worker) return {};
+  const inShift = typeof shiftKey === 'string' && /^[\w-]{8,100}$/.test(shiftKey);
+  return { workerId: worker._id, workerName: worker.name, ...(inShift ? { shiftKey } : {}) };
 }
 
 module.exports = { hashPin, pinMatches, pinProblem, verifyPin, saleWorkerFields, MAX_ACTIVE_WORKERS, MAX_ATTEMPTS, LOCK_MS };

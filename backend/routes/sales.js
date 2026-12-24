@@ -178,7 +178,7 @@ router.post('/', [
       return res.status(400).json({ message: 'Customer name is required for credit sales.' });
     }
 
-    const seller = await saleWorkerFields(req.user._id, req.body.workerId);
+    const seller = await saleWorkerFields(req.user._id, req.body);
 
     // Atomically decrement stock if sufficient stock exists
     product = await Product.findOneAndUpdate(
@@ -295,7 +295,7 @@ router.post('/checkout', premiumOrAdmin, [
        return res.status(400).json({ message: 'Customer name is required for credit checkout.' });
      }
 
-     const seller = await saleWorkerFields(req.user._id, req.body.workerId);
+     const seller = await saleWorkerFields(req.user._id, req.body);
 
      // Atomically decrement stock item by item to prevent race conditions & overselling
      let failureReason = null;
@@ -472,7 +472,7 @@ router.post('/batch-sync', [
         }
 
         const qty = parseInt(quantity, 10);
-        const seller = await saleWorkerFields(req.user._id, saleData.workerId);
+        const seller = await saleWorkerFields(req.user._id, saleData);
 
         // Atomically check-and-decrement stock (same as POST /sales), so two
         // devices syncing at once can never drive stock negative.

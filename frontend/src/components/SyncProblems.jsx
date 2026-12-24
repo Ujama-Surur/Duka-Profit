@@ -48,6 +48,7 @@ export default function SyncProblems() {
 
   const describe = (op) => {
     const d = op.data || {};
+    if (op.url?.startsWith('/shifts/')) return `End of shift: ${formatCurrency(d.closingCash)} counted`;
     if (Array.isArray(d.items)) {
       return d.items
         .map((it) => `${it.productName || names[it.productId] || 'Product'} × ${it.quantity}`)
