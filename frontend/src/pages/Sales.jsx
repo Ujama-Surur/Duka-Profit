@@ -7,15 +7,20 @@ import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } 
 import DualPrice from '../components/DualPrice';
 import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import { useAuth } from '../context/AuthContext';
+import { getCurrentWorker, saleWorker, useCurrentWorker } from '../utils/workers';
+import WorkerToday from '../components/WorkerToday';
 import styles from './Sales.module.css';
 import { ShoppingCart, Zap, Hash, Banknote, Coins, BarChart3, WifiOff, CheckCircle2, Printer, Utensils, Smartphone, Shirt, Home, Package, Search, SlidersHorizontal, X, Trash2 } from 'lucide-react';
 
 
 export default function Sales() {
   const { t } = useTranslation();
-  const { user } = useAuth();
+  const { user, workerMode } = useAuth();
+  const worker = useCurrentWorker();
   const [products, setProducts] = useState([]);
-  const [sales, setSales] = useState([]);
+  const [allSales, setSales] = useState([]);
+  // Worker mode: each worker sees only their own sales
+  const sales = workerMode ? allSales.filter((s) => s.workerId && s.workerId === worker?._id) : allSales;
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({ productId: '', quantity: 1, paymentMethod: 'cash', customerName: '', customerPhone: '' });
   // One idempotency key per sale, reused if the same sale is submitted again
@@ -125,6 +130,7 @@ export default function Sales() {
       let url = '/sales?limit=150';
       if (fromDateStr) url += `&from=${encodeURIComponent(fromDateStr)}`;
       if (toDateStr) url += `&to=${encodeURIComponent(toDateStr)}`;
+      if (workerMode) url += `&workerId=${getCurrentWorker()?._id || ''}`;
 
       const { data } = await api.get(url);
       setSales(data);
@@ -135,13 +141,13 @@ export default function Sales() {
     } finally {
       setSalesLoading(false);
     }
-  }, [historyDateRange, historyDateFrom, historyDateTo]);
+  }, [historyDateRange, historyDateFrom, historyDateTo, workerMode]);
 
   useEffect(() => {
     if (!loading) {
       loadSales();
     }
-  }, [historyDateRange, historyDateFrom, historyDateTo, loading, loadSales]);
+  }, [historyDateRange, historyDateFrom, historyDateTo, loading, loadSales, workerMode && worker?._id]);
 
   const validate = () => {
     const errs = {};
@@ -194,6 +200,7 @@ export default function Sales() {
         paymentMethod: form.paymentMethod,
         customerName: form.paymentMethod === 'credit' ? form.customerName : undefined,
         customerPhone: form.paymentMethod === 'credit' ? form.customerPhone : undefined,
+        ...saleWorker(),
       };
 
       let newSale;
@@ -423,6 +430,7 @@ export default function Sales() {
       <div className="page-header">
         <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><ShoppingCart size={24} /> {t('sales')}</h1>
         <p className="page-subtitle">Record a sale quickly</p>
+        {workerMode && <WorkerToday refresh={sales.length} />}
       </div>
 
       <div className={styles.layout}>
@@ -469,7 +477,7 @@ export default function Sales() {
                   <div style={{flex:1}}>
                     <p style={{fontFamily:'var(--font-display)',fontWeight:700}}>{selectedProduct.productName}</p>
                     <p style={{fontSize:13,color:'var(--text-muted)'}}>
-                      Cost: {formatCurrency(selectedProduct.costPrice)} → Sell: <DualPrice amount={selectedProduct.sellingPrice} rateInfo={rateInfo} inline />
+                      {!workerMode && <>Cost: {formatCurrency(selectedProduct.costPrice)} → </>}Sell: <DualPrice amount={selectedProduct.sellingPrice} rateInfo={rateInfo} inline />
                     </p>
                     <div style={{marginTop:8,fontSize:12}}>
                       <span style={{color:'var(--text-muted)',fontWeight:600}}>Stock: </span>
@@ -488,12 +496,14 @@ export default function Sales() {
                       </div>
                     )}
                   </div>
-                  <div style={{textAlign:'right'}}>
-                    <p style={{fontSize:11,color:'var(--text-muted)',fontWeight:600}}>PROFIT/UNIT</p>
-                    <p className="profit-text" style={{fontSize:16}}>
-                      +{formatCurrency(selectedProduct.sellingPrice - selectedProduct.costPrice)}
-                    </p>
-                  </div>
+                  {!workerMode && (
+                    <div style={{textAlign:'right'}}>
+                      <p style={{fontSize:11,color:'var(--text-muted)',fontWeight:600}}>PROFIT/UNIT</p>
+                      <p className="profit-text" style={{fontSize:16}}>
+                        +{formatCurrency(selectedProduct.sellingPrice - selectedProduct.costPrice)}
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -598,10 +608,12 @@ export default function Sales() {
                     <Banknote size={18} color="var(--text-muted)" />
                     <strong>{formatCurrency(calcRevenue())}</strong>
                   </div>
-                  <div className={`${styles.profitPreviewItem} ${styles.profitPreviewHighlight}`} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Coins size={18} color="var(--green-primary)" />
-                    <strong style={{color:'var(--green-primary)',fontSize:18}}>+{formatCurrency(calcProfit())}</strong>
-                  </div>
+                  {!workerMode && (
+                    <div className={`${styles.profitPreviewItem} ${styles.profitPreviewHighlight}`} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Coins size={18} color="var(--green-primary)" />
+                      <strong style={{color:'var(--green-primary)',fontSize:18}}>+{formatCurrency(calcProfit())}</strong>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -670,9 +682,9 @@ export default function Sales() {
                   onChange={e => setHistoryDateRange(e.target.value)}
                 >
                   <option value="today">Today</option>
-                  <option value="yesterday">Yesterday</option>
-                  <option value="last7">Last 7 Days</option>
-                  <option value="custom">Custom Date...</option>
+                  {!workerMode && <option value="yesterday">Yesterday</option>}
+                  {!workerMode && <option value="last7">Last 7 Days</option>}
+                  {!workerMode && <option value="custom">Custom Date...</option>}
                 </select>
 
                 {/* Sort dropdown */}
@@ -686,8 +698,8 @@ export default function Sales() {
                   <option value="date_asc">Oldest Sold</option>
                   <option value="revenue_desc">Revenue: High to Low</option>
                   <option value="revenue_asc">Revenue: Low to High</option>
-                  <option value="profit_desc">Profit: High to Low</option>
-                  <option value="profit_asc">Profit: Low to High</option>
+                  {!workerMode && <option value="profit_desc">Profit: High to Low</option>}
+                  {!workerMode && <option value="profit_asc">Profit: Low to High</option>}
                 </select>
 
                 {/* Advanced Toggle */}
@@ -802,6 +814,9 @@ export default function Sales() {
                         }}>
                           · {sale.paymentMethod || 'cash'}
                         </span>
+                        {sale.workerName && (
+                          <span style={{ marginLeft: 8 }}>· {t('workerSoldBy', { name: sale.workerName })}</span>
+                        )}
                         {sale.offline && (
                           <span className={styles.offlineBadge} title="Offline Saved" style={{ marginLeft: 6, display: 'inline-flex', alignItems: 'center' }}>
                             <WifiOff size={12} />
@@ -810,8 +825,8 @@ export default function Sales() {
                       </p>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span className="profit-pill">+{formatCurrency(sale.profit)}</span>
-                      {!sale.offline && (
+                      {!workerMode && <span className="profit-pill">+{formatCurrency(sale.profit)}</span>}
+                      {!sale.offline && !workerMode && (
                         <button
                           type="button"
                           className="btn btn-ghost btn-icon btn-sm"
@@ -906,10 +921,12 @@ export default function Sales() {
             <div className={styles.successIcon} style={{ color: 'var(--green-primary)', display: 'flex', justifyContent: 'center' }}><CheckCircle2 size={48} /></div>
             <p id="sale-success-title" className={styles.successTitle}>{t('saleRecorded')}</p>
             <p className={styles.successProduct}>{showSuccess.product}</p>
-            <div className={styles.successProfit}>
-              <span>Profit earned:</span>
-              <strong>+{formatCurrency(showSuccess.profit)}</strong>
-            </div>
+            {!workerMode && (
+              <div className={styles.successProfit}>
+                <span>Profit earned:</span>
+                <strong>+{formatCurrency(showSuccess.profit)}</strong>
+              </div>
+            )}
             
             <button 
               className="btn btn-secondary btn-full" 

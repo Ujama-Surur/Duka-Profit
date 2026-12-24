@@ -237,7 +237,20 @@ const registerLimiter = rateLimit({
   },
 });
 
+// Unlocking a device in worker mode takes the account password: count wrong
+// tries per account, so a worker can't keep guessing it
+const unlockLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: keyByUserOrIp,
+  skipSuccessfulRequests: true,
+  message: {
+    message: "Too many wrong passwords, please try again in 15 minutes.",
+  },
+});
+
 app.use("/api/", limiter);
+app.use("/api/auth/worker-mode/exit", unlockLimiter);
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", registerLimiter);
 
@@ -257,6 +270,7 @@ app.use("/api/admin", require("./routes/admin"));
 app.use("/api/admin-manage", require("./routes/admin-manage"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/sales", require("./routes/sales"));
+app.use("/api/workers", require("./routes/workers"));
 app.use("/api/dashboard", require("./routes/dashboard"));
 app.use("/api/reports", require("./routes/reports"));
 app.use("/api/license", require("./routes/license"));

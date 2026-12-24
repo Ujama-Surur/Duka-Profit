@@ -8,6 +8,7 @@ import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } 
 import BarcodeScanner from '../components/BarcodeScanner';
 import RemoteScannerPairing from '../components/RemoteScannerPairing';
 import { useAuth } from '../context/AuthContext';
+import { getCurrentWorker, saleWorker, useCurrentWorker } from '../utils/workers';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ShoppingCart, Camera, Smartphone, Trash2, BarChart3, Receipt, X, Printer, Download, WifiOff, Utensils, Home, Package, Shirt, Banknote, CreditCard, Wifi, AlertTriangle, Check, Building, User, Search, Plus, Minus } from 'lucide-react';
@@ -16,7 +17,8 @@ const PAYMENT_METHODS = ['cash', 'momo', 'card', 'bank', 'credit'];
 
 export default function Checkout() {
   const { t } = useTranslation();
-  const { user } = useAuth();
+  const { user, workerMode } = useAuth();
+  const worker = useCurrentWorker();
   const [products, setProducts] = useState([]);
   const [cart, setCart] = useState([]);
   // One idempotency key per sale: reused if the cashier presses Pay again
@@ -34,7 +36,9 @@ export default function Checkout() {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [showReceipt, setShowReceipt] = useState(null);
-  const [salesHistory, setSalesHistory] = useState([]);
+  const [allHistory, setSalesHistory] = useState([]);
+  // Worker mode: each worker sees only their own sales
+  const salesHistory = workerMode ? allHistory.filter((s) => s.workerId && s.workerId === worker?._id) : allHistory;
   const [showRemoteScanner, setShowRemoteScanner] = useState(false);
   const receiptRef = useRef(null);
   const barcodeInputRef = useRef(null);
@@ -114,8 +118,13 @@ export default function Checkout() {
 
   useEffect(() => {
     loadProducts();
-    loadSalesHistory();
   }, []);
+
+  // In worker mode the history belongs to whoever is selling
+  const historyOf = workerMode ? worker?._id : null;
+  useEffect(() => {
+    if (!workerMode || historyOf) loadSalesHistory();
+  }, [workerMode, historyOf]);
 
   const rateInfo = useExchangeRate();
   // The exchange rate moved: reload prices, including items already in the cart
@@ -160,6 +169,8 @@ export default function Checkout() {
           paymentMethod: row.paymentMethod,
           customerName: row.customerName,
           customerPhone: row.customerPhone,
+          workerId: row.workerId,
+          workerName: row.workerName,
           items: [],
           totalAmount: 0,
         };
@@ -180,7 +191,7 @@ export default function Checkout() {
 
   const loadSalesHistory = async () => {
     try {
-      const { data } = await api.get('/sales?limit=50');
+      const { data } = await api.get('/sales?limit=50', { params: workerMode ? { workerId: getCurrentWorker()?._id } : undefined });
       const grouped = groupSalesForHistory(data);
       setSalesHistory(grouped);
       await offlineData.set('sales_history', grouped);
@@ -340,6 +351,7 @@ export default function Checkout() {
         paymentMethod,
         customerName: paymentMethod === 'credit' ? customerName : undefined,
         customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
+        ...saleWorker(),
       };
 
       let newSale;
@@ -1004,12 +1016,14 @@ export default function Checkout() {
                       <span>Subtotal ({cart.reduce((s, i) => s + i.quantity, 0)} items)</span>
                       <span style={{ fontWeight: 600 }}>{formatCurrency(cartTotal)}</span>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
-                      <span style={{ color: 'var(--green-primary)', fontWeight: 600 }}>Expected Profit</span>
-                      <span className="profit-pill" style={{ fontSize: '12px', padding: '2px 8px' }}>
-                        +{formatCurrency(cartProfit)}
-                      </span>
-                    </div>
+                    {!workerMode && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
+                        <span style={{ color: 'var(--green-primary)', fontWeight: 600 }}>Expected Profit</span>
+                        <span className="profit-pill" style={{ fontSize: '12px', padding: '2px 8px' }}>
+                          +{formatCurrency(cartProfit)}
+                        </span>
+                      </div>
+                    )}
                     <div style={{
                       display: 'flex',
                       justifyContent: 'space-between',
@@ -1189,6 +1203,7 @@ export default function Checkout() {
                       <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', margin: 0 }}>
                         {formatDate(new Date(sale.createdAt))} at {formatTime(sale.createdAt)} · {sale.items?.length || 1} item(s)
                         {sale.customerName && ` · Customer: ${sale.customerName}`}
+                        {sale.workerName && ` · ${t('workerSoldBy', { name: sale.workerName })}`}
                       </p>
                     </div>
 

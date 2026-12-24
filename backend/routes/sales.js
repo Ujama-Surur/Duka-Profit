@@ -1,11 +1,14 @@
 const express = require('express');
 const { body, query, param } = require('express-validator');
+const mongoose = require('mongoose');
+const { startOfDay } = require('date-fns');
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { getShopTimeZone, dayKey } = require('../utils/shopTime');
+const { getShopTimeZone, dayKey, inZone } = require('../utils/shopTime');
 const { premiumOrAdmin } = require('../middleware/premiumAuth');
+const { saleWorkerFields } = require('../services/workerService');
 
 const router = express.Router();
 
@@ -71,6 +74,15 @@ router.get('/', [
       if (to) filter.createdAt.$lte = new Date(to);
     }
 
+    // On a device in worker mode: only the chosen worker's sales, only today
+    if (req.workerMode) {
+      const { workerId } = req.query;
+      if (typeof workerId !== 'string' || !mongoose.isObjectIdOrHexString(workerId)) return res.json([]);
+      const today = new Date(startOfDay(inZone(getShopTimeZone(req))).getTime());
+      filter.workerId = workerId;
+      if (!(filter.createdAt?.$gte > today)) filter.createdAt = { ...filter.createdAt, $gte: today };
+    }
+
     const [sales, total] = await Promise.all([
       Sale.find(filter)
         .populate('productId', 'productName category costPrice sellingPrice')
@@ -103,6 +115,8 @@ router.get('/', [
             paymentMethod: sale.paymentMethod,
             customerName: sale.customerName,
             customerPhone: sale.customerPhone,
+            workerId: sale.workerId,
+            workerName: sale.workerName,
             isCheckout: true,
           });
         }
@@ -164,6 +178,8 @@ router.post('/', [
       return res.status(400).json({ message: 'Customer name is required for credit sales.' });
     }
 
+    const seller = await saleWorkerFields(req.user._id, req.body.workerId);
+
     // Atomically decrement stock if sufficient stock exists
     product = await Product.findOneAndUpdate(
       { _id: productId, userId: req.user._id, isActive: true, stock: { $gte: parsedQuantity } },
@@ -193,6 +209,7 @@ router.post('/', [
       customerName: paymentMethod === 'credit' ? customerName : undefined,
       customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
       offlineSyncId: saleKey,
+      ...seller,
       profit: 0,   // calculated in pre-save
       revenue: 0,  // calculated in pre-save
     });
@@ -278,6 +295,8 @@ router.post('/checkout', premiumOrAdmin, [
        return res.status(400).json({ message: 'Customer name is required for credit checkout.' });
      }
 
+     const seller = await saleWorkerFields(req.user._id, req.body.workerId);
+
      // Atomically decrement stock item by item to prevent race conditions & overselling
      let failureReason = null;
      for (const item of items) {
@@ -350,6 +369,7 @@ router.post('/checkout', premiumOrAdmin, [
        totalAmount,
        totalProfit,
        offlineSyncId: saleKey,
+       ...seller,
        ...(soldAt ? { createdAt: soldAt } : {}),
        paymentMethod,
        customerName: paymentMethod === 'credit' ? customerName : undefined,
@@ -452,6 +472,7 @@ router.post('/batch-sync', [
         }
 
         const qty = parseInt(quantity, 10);
+        const seller = await saleWorkerFields(req.user._id, saleData.workerId);
 
         // Atomically check-and-decrement stock (same as POST /sales), so two
         // devices syncing at once can never drive stock negative.
@@ -481,6 +502,7 @@ router.post('/batch-sync', [
             customerName: paymentMethod === 'credit' ? customerName : undefined,
             customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
             offlineSyncId: offlineSyncId || undefined,
+            ...seller,
             ...(soldAt ? { createdAt: soldAt } : {}),
             profit: 0,
             revenue: 0,

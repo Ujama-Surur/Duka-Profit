@@ -85,6 +85,12 @@ const saleSchema = new mongoose.Schema({
     type: Number,
     required: true,
   },
+  // Who made the sale (see models/Worker.js). Empty: not assigned.
+  workerId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Worker',
+  },
+  workerName: String,
   offlineSyncId: {
     type: String,
     sparse: true,

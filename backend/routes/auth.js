@@ -7,8 +7,10 @@ const License = require("../models/License");
 const Subscription = require("../models/Subscription");
 const SubscriptionPlan = require("../models/SubscriptionPlan");
 const AuditLog = require("../models/AuditLog");
+const Worker = require("../models/Worker");
 const { getUserEntitlements } = require("../services/entitlementService");
 const { protect } = require("../middleware/auth");
+const { requireEntitlement } = require("../middleware/subscriptionAuth");
 const { validate } = require("../middleware/validate");
 const sendEmail = require("../utils/sendEmail");
 
@@ -39,10 +41,31 @@ const claimLicenseFor = (license, userId, deviceId) =>
     { new: true },
   );
 
-const generateToken = (id) =>
-  jwt.sign({ id }, process.env.JWT_SECRET, {
+const generateToken = (id, extra = {}) =>
+  jwt.sign({ id, ...extra }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || "30d",
   });
+
+// The signed-in account with its plan, as the app stores it
+async function accountFor(user) {
+  const entitlementsData = await getUserEntitlements(user._id);
+  const userObj = user.toJSON();
+  userObj.subscription = entitlementsData;
+  userObj.entitlements = entitlementsData.entitlements;
+  userObj.subscriptionStatus = entitlementsData.status;
+  return userObj;
+}
+
+// The same for a device in worker mode: only what selling needs, without the
+// owner's email, phone or license key
+const WORKER_ACCOUNT_FIELDS = [
+  "_id", "id", "name", "storeName", "receiptHeader", "receiptFooter", "language", "role",
+  "licenseStatus", "subscription", "entitlements", "subscriptionStatus",
+];
+const workerAccount = (account) => ({
+  ...Object.fromEntries(WORKER_ACCOUNT_FIELDS.filter((f) => f in account).map((f) => [f, account[f]])),
+  workerMode: true,
+});
 
 // POST /api/auth/register
 router.post(
@@ -365,17 +388,50 @@ router.put(
 
 // GET /api/auth/me
 router.get("/me", protect, async (req, res) => {
+  const reply = (account) => res.json(req.workerMode ? workerAccount(account) : account);
   try {
-    const entitlementsData = await getUserEntitlements(req.user._id);
-    const userObj = req.user.toJSON();
-    userObj.subscription = entitlementsData;
-    userObj.entitlements = entitlementsData.entitlements;
-    userObj.subscriptionStatus = entitlementsData.status;
-    res.json(userObj);
+    reply(await accountFor(req.user));
   } catch (err) {
-    res.json(req.user);
+    reply(req.user.toJSON());
   }
 });
+
+// POST /api/auth/worker-mode - lock this device for workers. Gives a limited
+// token that replaces the owner's on the device (see middleware/workerMode.js).
+router.post("/worker-mode", protect, requireEntitlement("CHECKOUT"), async (req, res) => {
+  try {
+    if (!(await Worker.exists({ userId: req.user._id, isActive: true }))) {
+      return res.status(400).json({ message: "Add a worker first." });
+    }
+    res.json({
+      token: generateToken(req.user._id, { mode: "worker" }),
+      user: workerAccount(await accountFor(req.user)),
+    });
+  } catch (err) {
+    console.error("Worker mode error:", err);
+    res.status(500).json({ message: "Failed to start worker mode." });
+  }
+});
+
+// POST /api/auth/worker-mode/exit - the owner unlocks the device.
+// A wrong password is 400: on a 401 the app would sign the device out.
+router.post(
+  "/worker-mode/exit",
+  protect,
+  [body("password").isString().notEmpty().withMessage("Password is required"), validate],
+  async (req, res) => {
+    try {
+      const user = await User.findById(req.user._id).select("+password");
+      if (!(await user.comparePassword(req.body.password))) {
+        return res.status(400).json({ code: "WRONG_PASSWORD", message: "Wrong password." });
+      }
+      res.json({ token: generateToken(user._id), user: await accountFor(user) });
+    } catch (err) {
+      console.error("Worker mode exit error:", err);
+      res.status(500).json({ message: "Failed to unlock. Please try again." });
+    }
+  },
+);
 
 // PUT /api/auth/profile
 router.put(

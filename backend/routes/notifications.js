@@ -2,6 +2,7 @@ const express = require('express');
 const { startOfDay, endOfDay, addDays } = require('date-fns');
 const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
+const { getSmartAlerts } = require('../services/smartAlertService');
 
 const router = express.Router();
 
@@ -95,6 +96,13 @@ router.get('/alerts', async (req, res) => {
           expirationDate: p.expirationDate
         }))
       });
+    }
+
+    // A problem here must not hide the stock and expiry alerts above
+    try {
+      alerts.push(...await getSmartAlerts(userId));
+    } catch (err) {
+      console.error('Smart alerts error:', err);
     }
 
     res.json({

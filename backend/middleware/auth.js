@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { workerModeGuard } = require('./workerMode');
 
 const protect = async (req, res, next) => {
   try {
@@ -35,6 +36,8 @@ const protect = async (req, res, next) => {
     }
 
     req.user = user;
+    // A device locked for workers holds a limited token
+    if (decoded.mode === 'worker') return workerModeGuard(req, res, next);
     next();
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
