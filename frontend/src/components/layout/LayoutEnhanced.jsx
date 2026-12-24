@@ -7,6 +7,10 @@ import { startLivePrices } from '../../utils/livePrices';
 import Logo from '../common/Logo';
 import NotificationsSimple from '../NotificationsSimple';
 import SyncProblems from '../SyncProblems';
+import WorkerSwitcher from '../WorkerSwitcher';
+import WorkerLock from '../WorkerLock';
+import ShiftBar from '../ShiftBar';
+import { useCurrentWorker } from '../../utils/workers';
 import { useInstallPrompt } from '../../utils/pwaInstall';
 import styles from './LayoutEnhanced.module.css';
 import {
@@ -34,6 +38,8 @@ import {
   WifiOff,
   CreditCard,
   LayoutGrid,
+  Users,
+  HandCoins,
 } from 'lucide-react';
 
 const ICON = 18;
@@ -46,6 +52,7 @@ const NAV_SECTIONS = [
       { path: '/checkout', icon: ShoppingCart, key: 'checkout', premiumOnly: true, badge: 'POS' },
       { path: '/stock-in', icon: PlusSquare, key: 'stockIn', premiumOnly: true },
       { path: '/sales', icon: Receipt, key: 'sales' },
+      { path: '/debts', icon: HandCoins, key: 'debts', premiumOnly: true },
     ],
   },
   {
@@ -75,6 +82,7 @@ const NAV_SECTIONS = [
     title: 'Settings & Admin',
     key: 'management',
     items: [
+      { path: '/workers', icon: Users, key: 'workers', premiumOnly: true },
       { path: '/subscription', icon: Crown, key: 'subscription', badge: 'PRO' },
       { path: '/my-payments', icon: CreditCard, key: 'myPayments' },
       { path: '/admin', icon: Lock, key: 'admin', adminOnly: true },
@@ -85,12 +93,19 @@ const NAV_SECTIONS = [
 
 const ALL_ITEMS = NAV_SECTIONS.flatMap((s) => s.items);
 
+// Worker mode: selling only
+const WORKER_SECTIONS = [
+  { ...NAV_SECTIONS[0], items: NAV_SECTIONS[0].items.filter((i) => ['/checkout', '/sales', '/debts'].includes(i.path)) },
+];
+
 const isTypingTarget = (el) =>
   el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 
 const LayoutEnhanced = () => {
   const { t } = useTranslation();
-  const { user, logout, hasEntitlement, isSubscriptionActive } = useAuth();
+  const { user, logout, hasEntitlement, isSubscriptionActive, workerMode } = useAuth();
+  const currentWorker = useCurrentWorker();
+  const locked = workerMode && !currentWorker;
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -114,7 +129,9 @@ const LayoutEnhanced = () => {
   // Where "Quick Sale" / F2 go: the POS for paid plans, the simple sales page otherwise
   const saleRoute = hasPremiumAccess ? '/checkout' : '/sales';
 
-  const planLabel = isAdmin
+  const planLabel = workerMode
+    ? t('workerMode')
+    : isAdmin
     ? 'Administrator'
     : user?.subscription?.plan?.name || (isSubscriptionActive ? 'Pro plan' : 'Free plan');
 
@@ -185,7 +202,11 @@ const LayoutEnhanced = () => {
     .join('')
     .toUpperCase();
 
-  const tabs = [
+  const tabs = workerMode ? [
+    { path: saleRoute, icon: ShoppingCart, label: t(saleRoute === '/sales' ? 'sales' : 'checkout'), primary: true },
+    ...(saleRoute === '/sales' ? [] : [{ path: '/sales', icon: Receipt, label: t('sales') }]),
+    { path: '/debts', icon: HandCoins, label: t('debts') },
+  ] : [
     { path: '/dashboard', icon: TrendingUp, label: t('dashboard') },
     hasPremiumAccess
       ? { path: '/sales', icon: Receipt, label: t('sales') }
@@ -195,12 +216,15 @@ const LayoutEnhanced = () => {
   ];
 
   return (
-    <div className={styles.shell}>
+    <>
+    {workerMode && <WorkerLock locked={locked} />}
+    {/* Locked: nothing under the lock screen can be clicked or typed in */}
+    <div className={styles.shell} inert={locked ? '' : undefined}>
       <aside
         className={`${styles.sidebar} ${collapsed ? styles.collapsed : ''} ${drawerOpen ? styles.open : ''}`}
         aria-label="Main navigation"
       >
-        <NavLink to="/dashboard" className={styles.brand} aria-label="Duka Profit home">
+        <NavLink to={workerMode ? '/checkout' : '/dashboard'} className={styles.brand} aria-label="Duka Profit home">
           <span className={styles.brandMark}>
             <Logo size="small" tone="dark" showText={false} />
           </span>
@@ -213,7 +237,7 @@ const LayoutEnhanced = () => {
         </NavLink>
 
         <nav className={styles.nav}>
-          {NAV_SECTIONS.map((section) => {
+          {(workerMode ? WORKER_SECTIONS : NAV_SECTIONS).map((section) => {
             const items = section.items.filter((item) => !item.adminOnly || isAdmin);
             if (!items.length) return null;
             return (
@@ -256,15 +280,18 @@ const LayoutEnhanced = () => {
             <div className={styles.userName}>{user?.name || 'Store owner'}</div>
             <div className={styles.userPlan}>{planLabel}</div>
           </div>
-          <button
-            type="button"
-            className={styles.iconBtnDark}
-            onClick={handleLogout}
-            aria-label={t('logout')}
-            title={t('logout')}
-          >
-            <LogOut size={16} />
-          </button>
+          {/* Signing back in takes the owner's password, so a worker can't log out */}
+          {!workerMode && (
+            <button
+              type="button"
+              className={styles.iconBtnDark}
+              onClick={handleLogout}
+              aria-label={t('logout')}
+              title={t('logout')}
+            >
+              <LogOut size={16} />
+            </button>
+          )}
         </div>
       </aside>
 
@@ -320,9 +347,11 @@ const LayoutEnhanced = () => {
               </button>
             )}
 
+            {(hasPremiumAccess || workerMode) && <WorkerSwitcher />}
+
             <SyncProblems />
 
-            <NotificationsSimple />
+            {!workerMode && <NotificationsSimple />}
 
             <button
               type="button"
@@ -339,12 +368,13 @@ const LayoutEnhanced = () => {
 
         <div className={styles.content}>
           <div className={styles.contentInner}>
+            {(hasPremiumAccess || workerMode) && ['/checkout', '/sales', '/debts'].includes(location.pathname) && <ShiftBar />}
             <Outlet />
           </div>
         </div>
       </main>
 
-      <nav className={styles.tabbar} aria-label="Quick navigation">
+      <nav className={styles.tabbar} aria-label="Quick navigation" style={workerMode ? { gridTemplateColumns: `repeat(${tabs.length}, 1fr)` } : undefined}>
         {tabs.map(({ path, icon: Icon, label, primary }) => (
           <NavLink
             key={path}
@@ -361,12 +391,15 @@ const LayoutEnhanced = () => {
             <span>{label}</span>
           </NavLink>
         ))}
-        <button type="button" className={styles.tab} onClick={() => setDrawerOpen(true)} aria-label="More pages">
-          <LayoutGrid size={20} />
-          <span>More</span>
-        </button>
+        {!workerMode && (
+          <button type="button" className={styles.tab} onClick={() => setDrawerOpen(true)} aria-label="More pages">
+            <LayoutGrid size={20} />
+            <span>More</span>
+          </button>
+        )}
       </nav>
     </div>
+    </>
   );
 };
 

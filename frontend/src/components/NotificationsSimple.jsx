@@ -1,9 +1,61 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import api from '../utils/api';
-import { Bell, AlertTriangle, Zap, Package, Clock, Ban, Megaphone, PartyPopper } from 'lucide-react';
+import api, { formatCurrency } from '../utils/api';
+import { Bell, AlertTriangle, Zap, Package, Clock, Ban, Megaphone, PartyPopper, Hourglass, TrendingDown, TrendingUp, HandCoins, Archive } from 'lucide-react';
+
+// Text and target page of each alert type. A type this version doesn't know
+// falls back to the server's English message.
+const ALERT_TYPES = {
+  low_stock: { text: 'alertLowStock', page: '/products' },
+  expiring: { text: 'alertExpiring', page: '/products' },
+  expired: { text: 'alertExpired', page: '/products' },
+  running_out: { text: 'alertRunningOut', page: '/products' },
+  profit_down: { text: 'alertProfitDown', page: '/dashboard' },
+  profit_up: { text: 'alertProfitUp', page: '/dashboard' },
+  credit_overdue: { text: 'alertCreditOverdue', page: '/debts' },
+  slow_moving: { text: 'alertSlowMoving', page: '/products' },
+};
+
+// Only these pop up as a toast; the other alerts wait in the bell
+const TOAST_TYPES = ['low_stock', 'expiring', 'expired'];
+
+const SEVERITY = {
+  critical: { label: 'alertCritical', border: 'var(--red)', background: 'rgba(239, 68, 68, 0.1)' },
+  warning: { label: 'alertWarning', border: 'var(--yellow-primary)', background: 'rgba(250, 204, 21, 0.1)' },
+  info: { label: 'alertInfo', border: 'var(--green-primary)', background: 'rgba(16, 185, 129, 0.1)' },
+};
+
+const alertText = (t, alert) => {
+  const known = ALERT_TYPES[alert.type];
+  return known ? t(known.text, { n: alert.count, ...alert.params }) : alert.message;
+};
+
+const alertDetail = (t, { type, params }) => {
+  if (type === 'profit_down' || type === 'profit_up') {
+    return t('alertProfitDetail', {
+      current: formatCurrency(Math.round(params.current)),
+      previous: formatCurrency(Math.round(params.previous)),
+    });
+  }
+  if (type === 'credit_overdue') {
+    return t('alertCreditDetail', { amount: formatCurrency(Math.round(params.amount)) });
+  }
+  return null;
+};
+
+const rowDetail = (t, type, row) => {
+  switch (type) {
+    case 'low_stock': return t('alertStockOf', { stock: row.currentStock, threshold: row.threshold });
+    case 'expiring': return t('alertDaysLeft', { days: row.daysUntil });
+    case 'expired': return t('expired');
+    case 'running_out': return row.daysLeft < 1 ? t('alertUnderOneDay') : t('alertDaysLeft', { days: row.daysLeft });
+    case 'slow_moving': return t('alertStockLeft', { stock: row.stock });
+    default: return '';
+  }
+};
 
 // Alert messages already shown as a toast during this session
 const shownAlertToasts = new Set();
@@ -33,16 +85,17 @@ const NotificationsSimple = () => {
       // Show toast notifications for critical alerts
       if (data.alerts) {
         data.alerts.forEach(alert => {
+          if (!TOAST_TYPES.includes(alert.type)) return;
           // Toast each distinct alert once per session, not on every poll
           if (shownAlertToasts.has(alert.message)) return;
           shownAlertToasts.add(alert.message);
           if (alert.severity === 'critical') {
-            toast.error(alert.message, {
+            toast.error(alertText(t, alert), {
               duration: 5000,
               icon: <AlertTriangle size={18} color="#EF4444" />
             });
           } else if (alert.severity === 'warning') {
-            toast(alert.message, {
+            toast(alertText(t, alert), {
               duration: 4000,
               icon: <Zap size={18} color="#FACC15" />
             });
@@ -62,6 +115,11 @@ const NotificationsSimple = () => {
       case 'low_stock': return <Package size={18} />;
       case 'expiring': return <Clock size={18} />;
       case 'expired': return <Ban size={18} style={{ color: 'var(--red)' }} />;
+      case 'running_out': return <Hourglass size={18} />;
+      case 'profit_down': return <TrendingDown size={18} style={{ color: 'var(--red)' }} />;
+      case 'profit_up': return <TrendingUp size={18} style={{ color: 'var(--green-primary)' }} />;
+      case 'credit_overdue': return <HandCoins size={18} />;
+      case 'slow_moving': return <Archive size={18} />;
       default: return <Megaphone size={18} />;
     }
   };
@@ -82,7 +140,7 @@ const NotificationsSimple = () => {
       <div style={{ position: 'relative', display: 'inline-block' }}>
         <button
           type="button"
-          aria-label={`Notifications${alerts.length ? ` (${alerts.length})` : ""}`}
+          aria-label={`${t('notifications')}${alerts.length ? ` (${alerts.length})` : ""}`}
           aria-expanded={showDetails}
           style={{
             position: 'relative',
@@ -97,7 +155,7 @@ const NotificationsSimple = () => {
             border: showDetails ? '1px solid var(--border)' : 'none'
           }}
           onClick={handleBellClick}
-          title="Notifications"
+          title={t('notifications')}
         >
           <span style={{ display: 'flex', alignItems: 'center', color: 'var(--text-muted)' }}><Bell size={20} /></span>
           {alerts.length > 0 && (
@@ -124,7 +182,9 @@ const NotificationsSimple = () => {
         </button>
       </div>
 
-      {showDetails && (
+      {/* In <body>: the header's blur would otherwise position the panel
+          against the header and cut off its top */}
+      {showDetails && createPortal(
         <>
           <div 
             style={{
@@ -162,7 +222,7 @@ const NotificationsSimple = () => {
               background: 'var(--bg)'
             }}>
               <h3 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--text)', margin: 0 }}>
-                Notifications
+                {t('notifications')}
               </h3>
               <button 
                 onClick={() => setShowDetails(false)}
@@ -191,17 +251,22 @@ const NotificationsSimple = () => {
                   color: 'var(--text-muted)'
                 }}>
                   <div style={{ color: 'var(--green-primary)', marginBottom: '16px', display: 'flex', justifyContent: 'center' }}><PartyPopper size={48} /></div>
-                  <p style={{ margin: 0, fontSize: '14px' }}>No notifications</p>
+                  <p style={{ margin: 0, fontSize: '14px' }}>{t('noNotifications')}</p>
                 </div>
               ) : (
-                alerts.map((alert, index) => (
+                alerts.map((alert, index) => {
+                  const severity = SEVERITY[alert.severity] || SEVERITY.warning;
+                  const detail = alertDetail(t, alert);
+                  const rows = alert.products || alert.items || [];
+                  const page = ALERT_TYPES[alert.type]?.page;
+                  return (
                   <div 
                     key={index} 
                     style={{
                       padding: '16px 20px',
                       borderBottom: '1px solid var(--border)',
                       transition: 'all 0.2s',
-                      borderLeft: `4px solid ${alert.severity === 'critical' ? 'var(--red)' : 'var(--yellow-primary)'}`,
+                      borderLeft: `4px solid ${severity.border}`,
                       backgroundColor: index % 2 === 0 ? 'var(--bg)' : 'transparent'
                     }}
                   >
@@ -218,32 +283,50 @@ const NotificationsSimple = () => {
                             lineHeight: '1.4',
                             margin: '0 0 8px 0'
                           }}>
-                            {alert.message}
+                            {alertText(t, alert)}
                           </p>
+                          {detail && (
+                            <p style={{ fontSize: '13px', color: 'var(--text-muted)', lineHeight: '1.4', margin: '0 0 8px 0' }}>
+                              {detail}
+                            </p>
+                          )}
                           <span style={{
                             fontSize: '12px',
                             color: 'var(--text-muted)',
                             fontWeight: '500',
                             padding: '4px 8px',
-                            background: alert.severity === 'critical' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(250, 204, 21, 0.1)',
+                            background: severity.background,
                             borderRadius: '4px',
                             display: 'inline-block'
                           }}>
-                            {alert.severity === 'critical' ? 'Critical' : 'Warning'}
+                            {t(severity.label)}
                           </span>
                         </div>
+                        {page && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ flexShrink: 0 }}
+                            onClick={() => {
+                              navigate(page);
+                              setShowDetails(false);
+                            }}
+                          >
+                            {t('alertView')}
+                          </button>
+                        )}
                       </div>
                       
-                      {alert.products && alert.products.length > 0 && (
+                      {rows.length > 0 && (
                         <div style={{ marginTop: '12px', paddingLeft: '32px' }}>
-                          {alert.products.slice(0, 3).map((product, pIndex) => (
+                          {rows.slice(0, 3).map((product, pIndex) => (
                             <div key={pIndex} style={{ 
                               display: 'flex', 
                               justifyContent: 'space-between', 
                               alignItems: 'center', 
                               padding: '6px 0', 
                               fontSize: '12px',
-                              borderBottom: pIndex < Math.min(2, alert.products.length - 1) ? '1px solid var(--border)' : 'none'
+                              borderBottom: pIndex < Math.min(2, rows.length - 1) ? '1px solid var(--border)' : 'none'
                             }}>
                               <span style={{ 
                                 color: 'var(--text)', 
@@ -261,16 +344,11 @@ const NotificationsSimple = () => {
                                 flexShrink: 0,
                                 marginLeft: '8px'
                               }}>
-                                {alert.type === 'low_stock' 
-                                  ? `${product.currentStock}/${product.threshold} left`
-                                  : alert.type === 'expiring'
-                                  ? `${product.daysUntil} days left`
-                                  : 'Expired'
-                                }
+                                {rowDetail(t, alert.type, product)}
                               </span>
                             </div>
                           ))}
-                          {alert.products.length > 3 && (
+                          {rows.length > 3 && (
                             <div style={{ 
                               fontSize: '12px', 
                               color: 'var(--text-muted)', 
@@ -278,43 +356,20 @@ const NotificationsSimple = () => {
                               padding: '8px 0 0 0',
                               textAlign: 'center'
                             }}>
-                              +{alert.products.length - 3} more items
+                              {t('alertMore', { n: rows.length - 3 })}
                             </div>
                           )}
                         </div>
                       )}
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
-
-            {alerts.length > 0 && (
-              <div style={{ 
-                padding: '12px 20px', 
-                borderTop: '1px solid var(--border)', 
-                background: 'var(--bg)',
-                textAlign: 'center'
-              }}>
-                <button 
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    navigate('/products');
-                    setShowDetails(false);
-                  }}
-                  style={{
-                    padding: '8px 16px',
-                    fontSize: '14px',
-                    fontWeight: '600',
-                    textDecoration: 'none'
-                  }}
-                >
-                  View Products →
-                </button>
-              </div>
-            )}
           </div>
-        </>
+        </>,
+        document.body
       )}
     </>
   );

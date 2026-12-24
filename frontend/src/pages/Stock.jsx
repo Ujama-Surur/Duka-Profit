@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate, offlineData } from '../utils/api';
 import DualPrice from '../components/DualPrice';
+import QtyInput from '../components/QtyInput';
+import { sellsInParts, toQty } from '../utils/quantity';
 import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import styles from './Stock.module.css';
 import { 
@@ -94,8 +96,8 @@ export default function Stock() {
   const handleSaveAdjustment = async (e) => {
     e.preventDefault();
     if (!adjustingProduct) return;
-    if (adjustmentQty < 1) {
-      toast.error('Quantity must be at least 1');
+    if (!adjustmentQty) {
+      toast.error(t(sellsInParts(adjustingProduct.unitType) ? 'qtyInvalid' : 'qtyWholeOnly'));
       return;
     }
 
@@ -176,7 +178,7 @@ export default function Stock() {
   // Compute stock levels and metrics
   const activeStockItems = products.filter(p => (p.stock || 0) > 0);
   
-  const totalStockQuantity = activeStockItems.reduce((sum, p) => sum + (p.stock || 0), 0);
+  const totalStockQuantity = toQty(activeStockItems.reduce((sum, p) => sum + (p.stock || 0), 0));
   const totalStockValueCost = activeStockItems.reduce((sum, p) => sum + ((p.costPrice || 0) * (p.stock || 0)), 0);
   const totalStockValueRetail = activeStockItems.reduce((sum, p) => sum + ((p.sellingPrice || 0) * (p.stock || 0)), 0);
   const totalProjectedProfit = totalStockValueRetail - totalStockValueCost;
@@ -705,21 +707,21 @@ export default function Stock() {
                   <button
                     type="button"
                     className={styles.adjustMathBtn}
-                    onClick={() => setAdjustmentQty(prev => Math.max(1, prev - 1))}
+                    onClick={() => setAdjustmentQty(prev => (prev > 1 ? toQty(prev - 1) : prev || 1))}
                   >
                     −
                   </button>
-                  <input
-                    type="number"
-                    min="1"
+                  <QtyInput
                     className={styles.adjustMathInput}
                     value={adjustmentQty}
-                    onChange={e => setAdjustmentQty(Math.max(1, parseInt(e.target.value) || 1))}
+                    unitType={adjustingProduct.unitType}
+                    aria-label={t('quantity')}
+                    onChange={setAdjustmentQty}
                   />
                   <button
                     type="button"
                     className={styles.adjustMathBtn}
-                    onClick={() => setAdjustmentQty(prev => prev + 1)}
+                    onClick={() => setAdjustmentQty(prev => toQty((prev || 0) + 1))}
                   >
                     ＋
                   </button>

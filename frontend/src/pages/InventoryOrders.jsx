@@ -4,6 +4,8 @@ import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate } from '../utils/api';
 import { useOnPricesUpdated } from '../utils/livePrices';
 import { escapeHtml } from '../utils/escapeHtml';
+import QtyInput from '../components/QtyInput';
+import { itemCount } from '../utils/quantity';
 import styles from './InventoryOrders.module.css';
 import { 
   FileText, Plus, Search, Trash2, Printer, Check, X, 
@@ -132,7 +134,8 @@ export default function InventoryOrders() {
       {
         product: product._id,
         productName: product.productName,
-        quantity: 0,
+        unitType: product.unitType,
+        quantity: null,
         buyingPrice: product.costPrice || 0,
         sellingPrice: product.sellingPrice || 0,
         barcode: product.barcode || '',
@@ -163,8 +166,7 @@ export default function InventoryOrders() {
 
     // Basic validation
     for (const item of orderItems) {
-      const qty = parseInt(item.quantity, 10) || 0;
-      if (qty <= 0) {
+      if (!item.quantity) {
         toast.error(`Invalid quantity for ${item.productName}`);
         return;
       }
@@ -425,8 +427,8 @@ export default function InventoryOrders() {
 
   const isFiltersActive = statusFilter || searchRef || dateFrom || dateTo || minCost || maxCost || productFilter;
 
-  const totalBuyingOrder = orderItems.reduce((sum, item) => sum + (parseFloat(item.buyingPrice || 0) * (parseInt(item.quantity) || 0)), 0);
-  const totalSellingOrder = orderItems.reduce((sum, item) => sum + (parseFloat(item.sellingPrice || 0) * (parseInt(item.quantity) || 0)), 0);
+  const totalBuyingOrder = orderItems.reduce((sum, item) => sum + (parseFloat(item.buyingPrice || 0) * (item.quantity || 0)), 0);
+  const totalSellingOrder = orderItems.reduce((sum, item) => sum + (parseFloat(item.sellingPrice || 0) * (item.quantity || 0)), 0);
   const projectedProfit = totalSellingOrder - totalBuyingOrder;
 
   return (
@@ -765,16 +767,12 @@ export default function InventoryOrders() {
                         <tr key={item.product}>
                           <td style={{ fontWeight: 600 }}>{item.productName}</td>
                           <td>
-                            <input
-                              type="number"
+                            <QtyInput
                               className={styles.orderItemInput}
                               value={item.quantity}
-                              min="0"
+                              unitType={item.unitType}
                               aria-label={`Quantity for ${item.productName}`}
-                              onChange={e => {
-                                const val = e.target.value;
-                                handleUpdateItem(index, 'quantity', val === '' ? '' : (parseInt(val, 10) || 0));
-                              }}
+                              onChange={qty => handleUpdateItem(index, 'quantity', qty)}
                             />
                           </td>
                           <td>
@@ -844,7 +842,7 @@ export default function InventoryOrders() {
                 <div className={styles.totalsRow}>
                   <span className={styles.totalsLabel}>Total Items:</span>
                   <span className={styles.totalsValue}>
-                    {orderItems.reduce((sum, item) => sum + (parseInt(item.quantity) || 0), 0)} units
+                    {itemCount(orderItems)} units
                   </span>
                 </div>
                 <div className={styles.totalsRow}>

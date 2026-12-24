@@ -113,6 +113,13 @@ const userSchema = new mongoose.Schema({
     trim: true,
     maxlength: [500, 'Receipt header cannot exceed 500 characters'],
   },
+  // How many percent a cashier may lower a price at checkout (0 = not at all)
+  maxDiscountPercent: {
+    type: Number,
+    default: 0,
+    min: 0,
+    max: 90,
+  },
   receiptFooter: {
     type: String,
     default: 'Thank you for your business!',

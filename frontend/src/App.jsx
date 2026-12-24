@@ -6,6 +6,7 @@ import {
   Navigate,
   Route,
   Routes,
+  useLocation,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import "./i18n/index.js";
@@ -31,6 +32,8 @@ const RemoteScanner = lazy(() => import("./pages/RemoteScanner"));
 const Reports = lazy(() => import("./pages/Reports"));
 const DailyReport = lazy(() => import("./pages/DailyReport"));
 const Settings = lazy(() => import("./pages/Settings"));
+const Workers = lazy(() => import("./pages/Workers"));
+const Debts = lazy(() => import("./pages/Debts"));
 const Admin = lazy(() => import("./pages/Admin"));
 const InventoryOrders = lazy(() => import("./pages/InventoryOrders"));
 const CategoriesUnits = lazy(() => import("./pages/CategoriesUnits"));
@@ -45,10 +48,15 @@ const PaymentVerify = lazy(() => import("./pages/PaymentVerify"));
 const PriceReview = lazy(() => import("./pages/PriceReview"));
 const ExchangeRates = lazy(() => import("./pages/ExchangeRates"));
 
+// The only pages of a device in worker mode (the API refuses the rest too)
+const WORKER_PAGES = ["/checkout", "/sales", "/debts"];
+
 function ProtectedRoute({ children }) {
-  const { user, loading } = useAuth();
+  const { user, loading, workerMode } = useAuth();
+  const { pathname } = useLocation();
   if (loading) return <LoadingScreen />;
   if (!user) return <Navigate to="/login" replace />;
+  if (workerMode && !WORKER_PAGES.includes(pathname)) return <Navigate to="/checkout" replace />;
   return children;
 }
 
@@ -266,6 +274,16 @@ export default function App() {
                 <Route path="/subscription" element={<Subscription />} />
                 <Route path="/my-payments" element={<MyPayments />} />
                 <Route path="/settings" element={<Settings />} />
+                <Route path="/debts" element={
+                  <FeatureRoute feature="CHECKOUT" title="Unlock Customer Debts" description="See what each customer still owes and record part payments with our Pro subscription.">
+                    <Debts />
+                  </FeatureRoute>
+                } />
+                <Route path="/workers" element={
+                  <FeatureRoute feature="CHECKOUT" title="Unlock Workers" description="Give each worker a PIN and see who made every sale with our Pro subscription.">
+                    <Workers />
+                  </FeatureRoute>
+                } />
                 <Route
                   path="/admin"
                   element={

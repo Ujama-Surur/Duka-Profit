@@ -291,7 +291,7 @@ router.delete("/users/:id", protect, adminOnly, async (req, res) => {
     // log are kept: they are the business's financial records.
     const userId = req.params.id;
     const shopModels = [
-      "Product", "Sale", "Order", "Transaction", "Category", "UnitType",
+      "Product", "Sale", "Worker", "Shift", "Order", "Transaction", "Category", "UnitType",
       "DailyReport", "CurrencySettings", "ExchangeRate", "PriceChangeHistory", "Subscription",
     ];
     await Promise.all(

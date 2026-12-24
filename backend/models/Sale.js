@@ -16,11 +16,7 @@ const saleSchema = new mongoose.Schema({
   quantity: {
     type: Number,
     required: false,
-    min: [1, 'Quantity must be at least 1'],
-    validate: {
-      validator: Number.isInteger,
-      message: 'Quantity must be a whole number',
-    },
+    min: [0.001, 'Quantity must be more than 0'],
   },
   // For multi-item checkout (new)
   items: [{
@@ -36,9 +32,12 @@ const saleSchema = new mongoose.Schema({
     quantity: {
       type: Number,
       required: true,
-      min: 1,
+      min: 0.001,
     },
     unitPrice: Number,
+    // Only when the price was bargained: the normal price, and what was taken off the line
+    listPrice: Number,
+    discount: Number,
     costPrice: Number,
     subtotal: Number,
   }],
@@ -46,6 +45,8 @@ const saleSchema = new mongoose.Schema({
     type: Number,
     required: false,
   },
+  // Taken off all lines together by bargaining
+  discount: Number,
   totalProfit: {
     type: Number,
     required: false,
@@ -68,6 +69,25 @@ const saleSchema = new mongoose.Schema({
     enum: ['unpaid', 'paid'],
     default: 'unpaid',
   },
+  // Credit only: what the customer has paid back so far (see
+  // services/debtService.js). paidAmount leaves out cancelled payments.
+  paidAmount: { type: Number, default: undefined, min: 0 },
+  payments: {
+    type: [{
+      _id: false,
+      key: { type: String, required: true },
+      amount: { type: Number, required: true, min: 0 },
+      method: { type: String, enum: ['cash', 'momo', 'card', 'bank'], required: true },
+      at: { type: Date, required: true },
+      workerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Worker' },
+      workerName: String,
+      shiftKey: String,
+      cancelledAt: { type: Date, default: null },
+      // What the customer still owed right after, for the receipt
+      owedAfter: Number,
+    }],
+    default: undefined,
+  },
   // Snapshot prices at time of sale (in case product prices change later)
   costPriceSnapshot: {
     type: Number,
@@ -85,6 +105,14 @@ const saleSchema = new mongoose.Schema({
     type: Number,
     required: true,
   },
+  // Who made the sale (see models/Worker.js). Empty: not assigned.
+  workerId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Worker',
+  },
+  workerName: String,
+  // The worker's shift, when one was open (see models/Shift.js)
+  shiftKey: String,
   offlineSyncId: {
     type: String,
     sparse: true,
@@ -103,6 +131,10 @@ const saleSchema = new mongoose.Schema({
 // Indexes for fast time-range queries
 saleSchema.index({ userId: 1, createdAt: -1 });
 saleSchema.index({ userId: 1, productId: 1, createdAt: -1 });
+saleSchema.index({ userId: 1, shiftKey: 1 });
+saleSchema.index({ userId: 1, paymentMethod: 1, paymentStatus: 1, createdAt: 1 });
+saleSchema.index({ userId: 1, 'payments.key': 1 });
+saleSchema.index({ userId: 1, 'payments.shiftKey': 1 });
 saleSchema.index(
   { userId: 1, offlineSyncId: 1 },
   {
@@ -136,9 +168,9 @@ saleSchema.pre('save', function () {
     if (!this.profit) this.profit = this.totalProfit || 0;
     if (!this.revenue) this.revenue = this.totalAmount || 0;
   } else {
-    // Single-item legacy sale
-    this.profit = (this.sellingPriceSnapshot - this.costPriceSnapshot) * this.quantity;
-    this.revenue = this.sellingPriceSnapshot * this.quantity;
+    // Single-item sale: keep the totals the route worked out
+    if (!this.revenue) this.revenue = this.sellingPriceSnapshot * this.quantity;
+    if (!this.profit) this.profit = this.revenue - this.costPriceSnapshot * this.quantity;
   }
 });
 

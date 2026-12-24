@@ -10,7 +10,7 @@ import { offlineData, syncPendingOperations, formatCurrency } from '../utils/api
 // each one with the reason so it can be retried (after fixing the cause) or
 // discarded. Nothing is dropped without the user choosing to.
 export default function SyncProblems() {
-  const { user } = useAuth();
+  const { user, workerMode } = useAuth();
   const userId = user?._id || user?.id;
   const [items, setItems] = useState([]);
   const [names, setNames] = useState({});
@@ -48,6 +48,7 @@ export default function SyncProblems() {
 
   const describe = (op) => {
     const d = op.data || {};
+    if (op.url?.startsWith('/shifts/')) return `End of shift: ${formatCurrency(d.closingCash)} counted`;
     if (Array.isArray(d.items)) {
       return d.items
         .map((it) => `${it.productName || names[it.productId] || 'Product'} × ${it.quantity}`)
@@ -142,9 +143,12 @@ export default function SyncProblems() {
                     <button type="button" className="btn btn-primary btn-sm" disabled={busy === op.id} onClick={() => retry(op)}>
                       Retry
                     </button>
-                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy === op.id} onClick={() => discard(op)}>
-                      Discard
-                    </button>
+                    {/* Only the owner may drop a sale that was made */}
+                    {!workerMode && (
+                      <button type="button" className="btn btn-secondary btn-sm" disabled={busy === op.id} onClick={() => discard(op)}>
+                        Discard
+                      </button>
+                    )}
                   </div>
                 </li>
               ))}

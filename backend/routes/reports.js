@@ -13,6 +13,8 @@ const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
 const { getShopTimeZone, inZone, dayKey } = require('../utils/shopTime');
 
+const { itemProfit } = require('../utils/quantity');
+
 const router = express.Router();
 router.use(protect);
 // Pro feature: blocked for the free plan on the server, not only in the UI
@@ -93,7 +95,7 @@ router.get('/', [
             sellingPrice: item.unitPrice,
             quantity: item.quantity,
             revenue: item.subtotal,
-            profit: (item.unitPrice - item.costPrice) * item.quantity,
+            profit: itemProfit(item),
             costPriceSnapshot: item.costPrice,
             sellingPriceSnapshot: item.unitPrice,
             paymentMethod: sale.paymentMethod,

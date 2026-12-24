@@ -1,11 +1,18 @@
 const express = require('express');
 const { body, query, param } = require('express-validator');
+const mongoose = require('mongoose');
+const { startOfDay } = require('date-fns');
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const { protect } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { getShopTimeZone, dayKey } = require('../utils/shopTime');
+const { getShopTimeZone, dayKey, inZone } = require('../utils/shopTime');
 const { premiumOrAdmin } = require('../middleware/premiumAuth');
+const { saleWorkerFields } = require('../services/workerService');
+const { getCurrencySettings } = require('../services/exchangeRateService');
+const { toQty, lineTotal, lineProfit, itemProfit, partProblem, quantityRule, stockChange } = require('../utils/quantity');
+const { lowestPrice } = require('../utils/discount');
+const { paidNowFields, syncLedger } = require('../services/debtService');
 
 const router = express.Router();
 
@@ -24,7 +31,7 @@ const cleanKey = (key) => (typeof key === 'string' && key.trim() ? key.trim() : 
 async function findSingleSaleByKey(userId, key) {
   const existing = await Sale.findOne({ userId, offlineSyncId: key })
     .setOptions({ includeVoided: true })
-    .populate('productId', 'productName category costPrice sellingPrice')
+    .populate('productId', 'productName category unitType costPrice sellingPrice')
     .lean();
   return existing ? { ...existing, product: existing.productId, alreadySynced: true } : null;
 }
@@ -71,9 +78,18 @@ router.get('/', [
       if (to) filter.createdAt.$lte = new Date(to);
     }
 
+    // On a device in worker mode: only the chosen worker's sales, only today
+    if (req.workerMode) {
+      const { workerId } = req.query;
+      if (typeof workerId !== 'string' || !mongoose.isObjectIdOrHexString(workerId)) return res.json([]);
+      const today = new Date(startOfDay(inZone(getShopTimeZone(req))).getTime());
+      filter.workerId = workerId;
+      if (!(filter.createdAt?.$gte > today)) filter.createdAt = { ...filter.createdAt, $gte: today };
+    }
+
     const [sales, total] = await Promise.all([
       Sale.find(filter)
-        .populate('productId', 'productName category costPrice sellingPrice')
+        .populate('productId', 'productName category unitType costPrice sellingPrice')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -96,13 +112,20 @@ router.get('/', [
             costPrice: item.costPrice,
             sellingPrice: item.unitPrice,
             quantity: item.quantity,
+            unitType: item.unitType,
             revenue: item.subtotal,
-            profit: (item.unitPrice - item.costPrice) * item.quantity,
+            listPrice: item.listPrice,
+            discount: item.discount,
+            profit: itemProfit(item),
             costPriceSnapshot: item.costPrice,
             sellingPriceSnapshot: item.unitPrice,
             paymentMethod: sale.paymentMethod,
             customerName: sale.customerName,
             customerPhone: sale.customerPhone,
+            paymentStatus: sale.paymentStatus,
+            paidAmount: sale.paidAmount,
+            workerId: sale.workerId,
+            workerName: sale.workerName,
             isCheckout: true,
           });
         }
@@ -112,6 +135,7 @@ router.get('/', [
           ...sale,
           productName: sale.productId?.productName,
           category: sale.productId?.category,
+          unitType: sale.productId?.unitType,
           isCheckout: false,
         });
       }
@@ -136,17 +160,68 @@ router.get('/', [
   }
 });
 
+// Part quantities of things sold whole (half a phone) are refused. Returns
+// the reason, or null. Costs nothing for the usual whole quantities.
+const findPartProblem = async (userId, lines) => {
+  const parts = lines.filter((l) => !Number.isInteger(toQty(l.quantity)));
+  if (!parts.length) return null;
+  const products = await Product.find({ _id: { $in: parts.map((l) => l.productId) }, userId }).select('productName unitType').lean();
+  const byId = new Map(products.map((p) => [String(p._id), p]));
+  for (const line of parts) {
+    const product = byId.get(String(line.productId)); // missing ones are reported later
+    const problem = product && partProblem(product, toQty(line.quantity));
+    if (problem) return problem;
+  }
+  return null;
+};
+
+// Money of a sale with one product
+const singleTotals = (price, costPrice, qty, currency) => {
+  const revenue = lineTotal(price, qty, currency);
+  return { revenue, profit: lineProfit(revenue, costPrice, qty) };
+};
+
+// The price a checkout line is sold at, and the normal price.
+const linePrices = (item, product, soldAt, shopPercent) => {
+  const normal = product.sellingPrice;
+  if (soldAt) {
+    // Already sold offline: what the customer paid stands
+    const paid = chargedPrice(item.unitPrice) ?? normal;
+    return { unitPrice: paid, listPrice: Math.max(chargedPrice(item.listPrice) ?? paid, paid) };
+  }
+  const agreed = chargedPrice(item.bargainPrice);
+  if (agreed === undefined || agreed >= normal) return { unitPrice: normal, listPrice: normal };
+  const lowest = lowestPrice(product, shopPercent);
+  if (agreed < lowest) {
+    return { failure: {
+      status: 400,
+      code: 'PRICE_TOO_LOW',
+      message: lowest < normal
+        ? `${product.productName} can't be sold below ${lowest.toLocaleString('en-US')}.`
+        : `The price of ${product.productName} can't be lowered.`,
+      productId: product._id,
+      lowestPrice: lowest,
+    } };
+  }
+  return { unitPrice: agreed, listPrice: normal };
+};
+
+// Only part quantities are rounded by currency, so only they need to know it
+const currencyFor = async (userId, lines) => (lines.some((l) => !Number.isInteger(toQty(l.quantity)))
+  ? (await getCurrencySettings(userId)).sellingCurrency
+  : undefined);
+
 // POST /api/sales
 router.post('/', [
   body('productId').isMongoId().withMessage('Invalid product ID'),
-  body('quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
+  quantityRule('quantity'),
   syncKeyRule('offlineSyncId'),
   validate,
 ], async (req, res) => {
   let product = null;
   let sale = null;
   let recorded = false;
-  const parsedQuantity = parseInt(req.body.quantity);
+  const parsedQuantity = toQty(req.body.quantity);
   const saleKey = cleanKey(req.body.offlineSyncId);
   try {
     const { productId, paymentMethod = 'cash', customerName, customerPhone } = req.body;
@@ -164,11 +239,16 @@ router.post('/', [
       return res.status(400).json({ message: 'Customer name is required for credit sales.' });
     }
 
+    const problem = await findPartProblem(req.user._id, [req.body]);
+    if (problem) return res.status(400).json({ message: problem });
+    const currency = await currencyFor(req.user._id, [req.body]);
+    const seller = await saleWorkerFields(req.user._id, req.body);
+
     // Atomically decrement stock if sufficient stock exists
     product = await Product.findOneAndUpdate(
       { _id: productId, userId: req.user._id, isActive: true, stock: { $gte: parsedQuantity } },
-      { $inc: { stock: -parsedQuantity } },
-      { new: true }
+      stockChange(-parsedQuantity),
+      { new: true, updatePipeline: true }
     );
 
     if (!product) {
@@ -193,8 +273,8 @@ router.post('/', [
       customerName: paymentMethod === 'credit' ? customerName : undefined,
       customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
       offlineSyncId: saleKey,
-      profit: 0,   // calculated in pre-save
-      revenue: 0,  // calculated in pre-save
+      ...seller,
+      ...singleTotals(product.sellingPrice, product.costPrice, parsedQuantity, currency),
     });
 
     const transactionDesc = paymentMethod === 'credit'
@@ -217,7 +297,7 @@ router.post('/', [
 
     // Re-fetch with product populated
     const populated = await Sale.findById(sale._id)
-      .populate('productId', 'productName category costPrice sellingPrice')
+      .populate('productId', 'productName category unitType costPrice sellingPrice')
       .lean();
 
     res.status(201).json({ 
@@ -231,9 +311,7 @@ router.post('/', [
       return res.status(201).json({ ...sale.toObject(), remainingStock: product.stock });
     }
     if (product) {
-      await Product.findByIdAndUpdate(product._id, {
-        $inc: { stock: parsedQuantity }
-      }).catch(() => {});
+      await Product.findByIdAndUpdate(product._id, stockChange(parsedQuantity), { updatePipeline: true }).catch(() => {});
     }
     // Stock was given back, so the sale must not stay recorded either
     if (sale) {
@@ -253,11 +331,13 @@ router.post('/', [
 router.post('/checkout', premiumOrAdmin, [
   body('items').isArray().withMessage('Items must be an array'),
   body('items.*.productId').isMongoId().withMessage('Invalid product ID'),
-  body('items.*.quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
+  quantityRule('items.*.quantity'),
   body('paymentMethod').optional().isIn(['cash', 'momo', 'card', 'bank', 'credit']).withMessage('Invalid payment method'),
   syncKeyRule('offlineSyncId'),
   body('soldAt').optional({ values: 'falsy' }).isISO8601().withMessage('Invalid sale time'),
-  body('items.*.unitPrice').optional({ values: 'null' }).isFloat({ min: 0 }).withMessage('Invalid unit price'),
+  body(['items.*.unitPrice', 'items.*.listPrice', 'items.*.bargainPrice']).optional({ values: 'null' }).isFloat({ min: 0 }).withMessage('Invalid unit price'),
+  body('paidNow.amount').optional({ values: 'falsy' }).isFloat({ min: 0, max: 1e12 }).withMessage('Invalid amount paid'),
+  body('paidNow.method').optional().isIn(['cash', 'momo', 'card', 'bank']).withMessage('Invalid payment method'),
   validate,
  ], async (req, res) => {
    const decrementedItems = [];
@@ -278,14 +358,20 @@ router.post('/checkout', premiumOrAdmin, [
        return res.status(400).json({ message: 'Customer name is required for credit checkout.' });
      }
 
+     // An offline sale already happened, so it is recorded as it was made
+     const problem = soldAt ? null : await findPartProblem(req.user._id, items);
+     if (problem) return res.status(400).json({ message: problem });
+     const currency = await currencyFor(req.user._id, items);
+     const seller = await saleWorkerFields(req.user._id, req.body);
+
      // Atomically decrement stock item by item to prevent race conditions & overselling
      let failureReason = null;
      for (const item of items) {
-       const qty = parseInt(item.quantity);
+       const qty = toQty(item.quantity);
        const updatedProduct = await Product.findOneAndUpdate(
          { _id: item.productId, userId: req.user._id, isActive: true, stock: { $gte: qty } },
-         { $inc: { stock: -qty } },
-         { new: true }
+         stockChange(-qty),
+         { new: true, updatePipeline: true }
        );
 
        if (!updatedProduct) {
@@ -303,20 +389,18 @@ router.post('/checkout', premiumOrAdmin, [
          break;
        }
 
-       decrementedItems.push({
-         productId: item.productId,
-         quantity: qty,
-         product: updatedProduct,
-         chargedPrice: soldAt ? chargedPrice(item.unitPrice) : undefined,
-       });
+       const prices = linePrices(item, updatedProduct, soldAt, req.user.maxDiscountPercent);
+       decrementedItems.push({ productId: item.productId, quantity: qty, product: updatedProduct, ...prices });
+       if (prices.failure) {
+         failureReason = prices.failure;
+         break;
+       }
      }
 
      // If any item failed stock verification, rollback previously decremented items
      if (failureReason) {
        for (const dec of decrementedItems) {
-         await Product.findByIdAndUpdate(dec.productId, {
-           $inc: { stock: dec.quantity }
-         }).catch(() => {});
+         await Product.findByIdAndUpdate(dec.productId, stockChange(dec.quantity), { updatePipeline: true }).catch(() => {});
        }
        return res.status(failureReason.status).json(failureReason);
      }
@@ -324,13 +408,15 @@ router.post('/checkout', premiumOrAdmin, [
      // Calculate totals using the verified products
      let totalAmount = 0;
      let totalProfit = 0;
+     let totalDiscount = 0;
      const saleItems = decrementedItems.map(item => {
        const product = item.product;
-       const unitPrice = item.chargedPrice !== undefined ? item.chargedPrice : product.sellingPrice;
-       const subtotal = unitPrice * item.quantity;
-       const profit = (unitPrice - product.costPrice) * item.quantity;
-       totalAmount += subtotal;
-       totalProfit += profit;
+       const { unitPrice, listPrice } = item;
+       const subtotal = lineTotal(unitPrice, item.quantity, currency);
+       const discount = toQty(lineTotal(listPrice, item.quantity, currency) - subtotal);
+       totalDiscount = toQty(totalDiscount + discount);
+       totalAmount = toQty(totalAmount + subtotal);
+       totalProfit = toQty(totalProfit + lineProfit(subtotal, product.costPrice, item.quantity));
        return {
          productId: product._id,
          productName: product.productName,
@@ -340,6 +426,7 @@ router.post('/checkout', premiumOrAdmin, [
          unitPrice,
          costPrice: product.costPrice,
          subtotal,
+         ...(listPrice > unitPrice ? { listPrice, discount } : {}),
        };
      });
 
@@ -349,11 +436,14 @@ router.post('/checkout', premiumOrAdmin, [
        items: saleItems,
        totalAmount,
        totalProfit,
+       ...(totalDiscount > 0 ? { discount: totalDiscount } : {}),
        offlineSyncId: saleKey,
+       ...seller,
        ...(soldAt ? { createdAt: soldAt } : {}),
        paymentMethod,
        customerName: paymentMethod === 'credit' ? customerName : undefined,
        customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
+       ...(paymentMethod === 'credit' ? paidNowFields(req.body.paidNow, totalAmount, seller, soldAt) : {}),
        profit: totalProfit,
        revenue: totalAmount,
      });
@@ -374,15 +464,14 @@ router.post('/checkout', premiumOrAdmin, [
        description: transactionDesc,
        date: sale.createdAt || new Date(),
      });
+     if (sale.paidAmount > 0) await syncLedger(req.user._id, sale._id);
 
     res.status(201).json(sale);
   } catch (err) {
     // Rollback stock for all decremented items if creation fails
     if (decrementedItems.length > 0) {
       for (const dec of decrementedItems) {
-        await Product.findByIdAndUpdate(dec.productId, {
-          $inc: { stock: dec.quantity }
-        }).catch(() => {});
+        await Product.findByIdAndUpdate(dec.productId, stockChange(dec.quantity), { updatePipeline: true }).catch(() => {});
       }
     }
     // Stock was given back, so the sale must not stay recorded either
@@ -403,13 +492,14 @@ router.post('/checkout', premiumOrAdmin, [
 router.post('/batch-sync', [
   body('sales').isArray({ max: 500 }).withMessage('Sales must be an array of at most 500 items'),
   body('sales.*.productId').isMongoId().withMessage('Invalid product ID'),
-  body('sales.*.quantity').isInt({ min: 1 }).withMessage('Quantity must be at least 1'),
+  quantityRule('sales.*.quantity'),
   body('sales.*.soldAt').optional({ values: 'falsy' }).isISO8601().withMessage('Invalid sale time'),
   body('sales.*.unitPrice').optional({ values: 'null' }).isFloat({ min: 0 }).withMessage('Invalid unit price'),
   validate,
 ], async (req, res) => {
   try {
     const { sales } = req.body;
+    const currency = await currencyFor(req.user._id, sales);
     const results = [];
     const errors = [];
 
@@ -423,7 +513,7 @@ router.post('/batch-sync', [
         // Idempotency check for offline sync
         if (offlineSyncId) {
           const existingSale = await Sale.findOne({ userId: req.user._id, offlineSyncId })
-            .populate('productId', 'productName category costPrice sellingPrice')
+            .populate('productId', 'productName category unitType costPrice sellingPrice')
             .lean();
           if (existingSale) {
             results.push({
@@ -451,14 +541,20 @@ router.post('/batch-sync', [
           continue;
         }
 
-        const qty = parseInt(quantity, 10);
+        const qty = toQty(quantity);
+        const problem = soldAt ? null : await findPartProblem(req.user._id, [saleData]);
+        if (problem) {
+          errors.push({ sale: saleData, error: problem });
+          continue;
+        }
+        const seller = await saleWorkerFields(req.user._id, saleData);
 
         // Atomically check-and-decrement stock (same as POST /sales), so two
         // devices syncing at once can never drive stock negative.
         const product = await Product.findOneAndUpdate(
           { _id: productId, userId: req.user._id, isActive: true, stock: { $gte: qty } },
-          { $inc: { stock: -qty } },
-          { new: true }
+          stockChange(-qty),
+          { new: true, updatePipeline: true }
         );
         if (!product) {
           const existing = await Product.findOne({ _id: productId, userId: req.user._id, isActive: true });
@@ -481,12 +577,12 @@ router.post('/batch-sync', [
             customerName: paymentMethod === 'credit' ? customerName : undefined,
             customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
             offlineSyncId: offlineSyncId || undefined,
+            ...seller,
             ...(soldAt ? { createdAt: soldAt } : {}),
-            profit: 0,
-            revenue: 0,
+            ...singleTotals(paidPrice !== undefined ? paidPrice : product.sellingPrice, product.costPrice, qty, currency),
           });
         } catch (createErr) {
-          await Product.findByIdAndUpdate(product._id, { $inc: { stock: qty } }).catch(() => {});
+          await Product.findByIdAndUpdate(product._id, stockChange(qty), { updatePipeline: true }).catch(() => {});
           // Another sync of the same sale got there first: it is synced
           if (offlineSyncId && isDuplicateKeyError(createErr)) {
             const existing = await findSingleSaleByKey(req.user._id, offlineSyncId);
@@ -499,8 +595,8 @@ router.post('/batch-sync', [
         }
 
         const transactionDesc = paymentMethod === 'credit'
-          ? `Offline Sync: Credit Sale of ${product.productName} (x${quantity}) to ${customerName}`
-          : `Offline Sync: Sale of ${product.productName} (x${quantity}) [${paymentMethod.toUpperCase()}]`;
+          ? `Offline Sync: Credit Sale of ${product.productName} (x${qty}) to ${customerName}`
+          : `Offline Sync: Sale of ${product.productName} (x${qty}) [${paymentMethod.toUpperCase()}]`;
 
         // Create automatic Financial income transaction log
         const Transaction = require('../models/Transaction');
@@ -517,7 +613,7 @@ router.post('/batch-sync', [
 
         // Re-fetch with product populated
         const populated = await Sale.findById(sale._id)
-          .populate('productId', 'productName category costPrice sellingPrice')
+          .populate('productId', 'productName category unitType costPrice sellingPrice')
           .lean();
 
         results.push({ 
@@ -581,10 +677,14 @@ router.delete('/:id', [
       return res.status(400).json({ message: 'Can only void sales from today.' });
     }
 
+    // The customer's payments must be given back first, on purpose
+    const paidBack = { code: 'HAS_PAYMENTS', message: 'The customer already paid a part of this sale. Cancel that payment on the Customer Debts page first.' };
+    if (sale.paidAmount > 0) return res.status(400).json(paidBack);
+
     // Atomically mark it voided first: only the request that actually voids
     // it restores stock (prevents double-restore on double-click/retry).
     const voided = await Sale.findOneAndUpdate(
-      { _id: sale._id, userId: req.user._id, voidedAt: null },
+      { _id: sale._id, userId: req.user._id, voidedAt: null, paidAmount: { $not: { $gt: 0 } } },
       { $set: { voidedAt: new Date(), voidedBy: req.user._id, voidReason: req.body.reason || undefined } },
       { new: true }
     );
@@ -592,22 +692,18 @@ router.delete('/:id', [
 
     // Restore product stock upon voiding
     if (sale.productId && sale.quantity) {
-      await Product.findByIdAndUpdate(sale.productId, {
-        $inc: { stock: sale.quantity }
-      }).catch(err => console.error('Error restoring stock on void:', err));
+      await Product.findByIdAndUpdate(sale.productId, stockChange(sale.quantity), { updatePipeline: true }).catch(err => console.error('Error restoring stock on void:', err));
     } else if (sale.items && sale.items.length > 0) {
       for (const item of sale.items) {
         if (item.productId && item.quantity) {
-          await Product.findByIdAndUpdate(item.productId, {
-            $inc: { stock: item.quantity }
-          }).catch(err => console.error('Error restoring checkout stock on void:', err));
+          await Product.findByIdAndUpdate(item.productId, stockChange(item.quantity), { updatePipeline: true }).catch(err => console.error('Error restoring checkout stock on void:', err));
         }
       }
     }
 
     // Take the sale's income out of the finance ledger
     const Transaction = require('../models/Transaction');
-    await Transaction.deleteOne({ referenceId: sale._id, userId: req.user._id });
+    await Transaction.deleteMany({ referenceId: sale._id, userId: req.user._id });
 
     res.json({ message: 'Sale voided successfully.' });
   } catch (err) {

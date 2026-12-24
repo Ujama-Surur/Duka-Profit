@@ -5,6 +5,9 @@ import BarcodeScanner from "../components/BarcodeScanner";
 import api, { formatCurrency, offlineData } from "../utils/api";
 import { SUPPORTED_CURRENCIES, formatForeign, calculateReplacementCost, calculateSuggestedSellingPrice } from "../utils/currencyUtils";
 import DualPrice from "../components/DualPrice";
+import { sellsInParts, toQty } from "../utils/quantity";
+import { lowestPrice, MAX_PERCENT } from "../utils/discount";
+import { useAuth } from "../context/AuthContext";
 import { useExchangeRate, useOnPricesUpdated } from "../utils/livePrices";
 import styles from "./Products.module.css";
 import { 
@@ -25,6 +28,7 @@ const defaultForm = {
   quantity: "",
   expirationDate: "",
   lowStockThreshold: "10",
+  maxDiscountPercent: "",
   category: "other",
   unitType: "pieces",
   productImageUrl: "",
@@ -53,6 +57,7 @@ export default function Products() {
   const autoSaveTimerRef = useRef(null);
   const [categoriesList, setCategoriesList] = useState([]);
   const [unitTypesList, setUnitTypesList] = useState([]);
+  const { user } = useAuth();
   const [currencySettings, setCurrencySettings] = useState(null);
   const [currentRate, setCurrentRate] = useState(null);
 
@@ -201,6 +206,7 @@ export default function Products() {
       unitType: product.unitType || "pieces",
       productImageUrl: product.productImageUrl || "",
       lowStockThreshold: product.lowStockThreshold?.toString() || "10",
+      maxDiscountPercent: product.maxDiscountPercent?.toString() ?? "",
       pricingMode: product.pricingMode || "fixed",
       currency: product.currency || currencySettings?.baseCurrency || "USD",
       baseCost: product.baseCost != null ? product.baseCost.toString() : "",
@@ -306,6 +312,7 @@ export default function Products() {
           quantity: product.stock?.toString() || prev.quantity,
           lowStockThreshold:
             product.lowStockThreshold?.toString() || prev.lowStockThreshold,
+          maxDiscountPercent: product.maxDiscountPercent?.toString() ?? "",
           category: product.category || prev.category,
           unitType: product.unitType || prev.unitType,
           productImageUrl: product.productImageUrl || prev.productImageUrl || "",
@@ -343,13 +350,14 @@ export default function Products() {
         barcode: form.barcode?.trim() || undefined,
         costPrice: form.costPrice ? parseFloat(form.costPrice) : 0,
         sellingPrice: form.sellingPrice ? parseFloat(form.sellingPrice) : 0,
-        quantity: form.quantity ? parseInt(form.quantity, 10) : 0,
-        stock: form.quantity ? parseInt(form.quantity, 10) : (editItem ? editItem.stock : 0),
+        quantity: form.quantity ? toQty(form.quantity) : 0,
+        stock: form.quantity ? toQty(form.quantity) : (editItem ? editItem.stock : 0),
         expirationDate: form.expirationDate || undefined,
         category: form.category,
         unitType: form.unitType,
         productImageUrl: form.productImageUrl?.trim() || undefined,
         lowStockThreshold: form.lowStockThreshold ? parseInt(form.lowStockThreshold, 10) : 10,
+        maxDiscountPercent: form.maxDiscountPercent === "" ? null : Number(form.maxDiscountPercent),
         pricingMode: form.pricingMode || "fixed",
         currency: form.currency || "USD",
         baseCost: form.baseCost ? parseFloat(form.baseCost) : undefined,
@@ -425,7 +433,16 @@ export default function Products() {
   });
 
   // Calculate metrics
-  const totalStock = products.reduce((sum, p) => sum + (p.stock || p.quantity || 0), 0);
+  const totalStock = toQty(products.reduce((sum, p) => sum + (p.stock || p.quantity || 0), 0));
+  // Tell the owner what the limit means for this product
+  const discountHint = (() => {
+    const normal = parseFloat(form.sellingPrice) || 0;
+    const percent = form.maxDiscountPercent === "" ? user?.maxDiscountPercent ?? 0 : Number(form.maxDiscountPercent);
+    if (!normal || !(percent > 0)) return "";
+    const lowest = lowestPrice({ sellingPrice: normal, costPrice: parseFloat(form.costPrice) || 0, maxDiscountPercent: percent });
+    return lowest < normal ? t('discountLowest', { price: formatCurrency(lowest) }) : t('discountBelowCost');
+  })();
+
   const lowStockCount = products.filter((p) => (p.stock || 0) <= (p.lowStockThreshold ?? 10)).length;
   const totalInventoryValue = products.reduce((sum, p) => sum + ((p.costPrice || 0) * (p.stock || p.quantity || 0)), 0);
 
@@ -905,12 +922,15 @@ export default function Products() {
                       }))
                     }
                   >
+                    {/* A unit that is no longer in the list, so the form shows the real one */}
+                    {!displayUnitTypes.some((u) => u.name === form.unitType) && <option value={form.unitType}>{form.unitType}</option>}
                     {displayUnitTypes.map((u) => (
                       <option key={u._id || u.name} value={u.name}>
                         {u.name.charAt(0).toUpperCase() + u.name.slice(1)}
                       </option>
                     ))}
                   </select>
+                  {sellsInParts(form.unitType) && <span className="form-hint">{t('qtyPartsHint', { unit: form.unitType })}</span>}
                 </div>
               </div>
 
@@ -1170,6 +1190,7 @@ export default function Products() {
                     id="product-quantity"
                     type="number"
                     min="0"
+                    step={sellsInParts(form.unitType) ? "0.001" : "1"}
                     className="form-input"
                     placeholder="e.g. 50"
                     value={form.quantity}
@@ -1206,6 +1227,23 @@ export default function Products() {
                     </span>
                   )}
                 </div>
+              </div>
+
+              {/* How far a cashier may lower the price */}
+              <div className="form-group">
+                <label className="form-label" htmlFor="product-max-discount">{t('discountLimit')}</label>
+                <input
+                  id="product-max-discount"
+                  type="number"
+                  min="0"
+                  max={MAX_PERCENT}
+                  step="any"
+                  className="form-input"
+                  placeholder={t('discountShopLimit', { percent: user?.maxDiscountPercent ?? 0 })}
+                  value={form.maxDiscountPercent}
+                  onChange={(e) => setForm((prev) => ({ ...prev, maxDiscountPercent: e.target.value }))}
+                />
+                {discountHint && <span className="form-hint">{discountHint}</span>}
               </div>
 
               {/* Expiration Date (for Food Items) */}

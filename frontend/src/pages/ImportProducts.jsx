@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import Papa from 'papaparse';
 import api from '../utils/api';
+import { useUnitNames } from '../utils/units';
+import { sellsInParts } from '../utils/quantity';
 import styles from './ImportProducts.module.css';
 import { Upload, FileText } from 'lucide-react';
 
@@ -14,6 +16,7 @@ const FIELD_OPTIONS = [
   { key: 'cost', label: 'Cost price' },
   { key: 'barcode', label: 'Barcode' },
   { key: 'quantity', label: 'Quantity' },
+  { key: 'unit', label: 'Unit (kg, liter, pieces...)' },
   { key: 'expiryDate', label: 'Expiry Date' },
 ];
 
@@ -24,6 +27,7 @@ const guessField = (header) => {
   if (['cost', 'cost_price', 'cost price', 'costprice', 'buying price', 'buying_price', 'purchase price', 'purchase_price'].includes(normalized)) return 'cost';
   if (['barcode', 'bar code', 'code', 'sku'].includes(normalized)) return 'barcode';
   if (['quantity', 'qty', 'stock'].includes(normalized)) return 'quantity';
+  if (['unit', 'units', 'unit_type', 'unit type', 'unittype', 'uom', 'measure', 'unité', 'unite', 'kipimo', 'igipimo'].includes(normalized)) return 'unit';
   if (['expirydate', 'expiry date', 'expirationdate', 'expiration date', 'exp_date'].includes(normalized)) return 'expiryDate';
   return '';
 };
@@ -43,6 +47,7 @@ const rowValidation = (row, mapping, index) => {
   if (!name) errors.push({ row: rowNumber, field: 'name', message: 'name is required' });
   if (!Number.isFinite(price) || price <= 0) errors.push({ row: rowNumber, field: 'price', message: 'price must be a positive number' });
   if (!Number.isFinite(quantity) || quantity < 0) errors.push({ row: rowNumber, field: 'quantity', message: 'quantity must be 0 or greater' });
+  if (String(pick('unit') || '').trim().length > 50) errors.push({ row: rowNumber, field: 'unit', message: 'unit is too long' });
   if (cost !== null && (!Number.isFinite(cost) || cost < 0)) errors.push({ row: rowNumber, field: 'cost', message: 'cost must be 0 or greater' });
   else if (cost !== null && Number.isFinite(price) && cost >= price) errors.push({ row: rowNumber, field: 'cost', message: 'cost must be lower than price' });
   if (expiryRaw !== undefined && String(expiryRaw).trim() !== '' && Number.isNaN(new Date(expiryRaw).getTime())) {
@@ -67,6 +72,8 @@ export default function ImportProducts() {
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [lastImportedSignature, setLastImportedSignature] = useState('');
   const [result, setResult] = useState(null);
+  const [defaultUnit, setDefaultUnit] = useState('pieces');
+  const units = useUnitNames(defaultUnit);
 
   const previewRows = useMemo(() => rows.slice(0, 15), [rows]);
   const missingRequiredMappings = REQUIRED_FIELDS.filter((field) => !mapping[field]);
@@ -223,6 +230,7 @@ export default function ImportProducts() {
       formData.append('mapping', JSON.stringify(mapping));
       formData.append('replaceExisting', String(replaceExisting));
       formData.append('skipDuplicates', String(skipDuplicates));
+      formData.append('defaultUnit', defaultUnit);
 
       const { data } = await api.post('/products/import', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
@@ -368,6 +376,7 @@ export default function ImportProducts() {
                   <th>Price</th>
                   <th>Barcode</th>
                   <th>Quantity</th>
+                  <th>Unit</th>
                   <th>Expiry Date</th>
                 </tr>
               </thead>
@@ -378,6 +387,7 @@ export default function ImportProducts() {
                     <td>{row[mapping.price] || '-'}</td>
                     <td>{row[mapping.barcode] || '-'}</td>
                     <td>{row[mapping.quantity] || '0'}</td>
+                    <td>{String(row[mapping.unit] || '').trim() || defaultUnit}</td>
                     <td>{row[mapping.expiryDate] || '-'}</td>
                   </tr>
                 ))}
@@ -390,6 +400,17 @@ export default function ImportProducts() {
       {!!rows.length && (
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Import Options</h3>
+          <div className="form-group" style={{ maxWidth: 340, marginBottom: 14 }}>
+            <label className="form-label" htmlFor="import-default-unit">Unit for new products without one in the file</label>
+            <select id="import-default-unit" className="form-input" value={defaultUnit} onChange={(e) => setDefaultUnit(e.target.value)}>
+              {units.map((u) => <option key={u} value={u}>{u}</option>)}
+            </select>
+            <span className="form-hint">
+              {sellsInParts(defaultUnit)
+                ? t('qtyPartsHint', { unit: defaultUnit })
+                : 'Rows with a part quantity, such as 2.5, need a unit such as kg or liter.'}
+            </span>
+          </div>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 14 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} />

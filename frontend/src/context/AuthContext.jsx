@@ -126,10 +126,48 @@ export function AuthProvider({ children }) {
     localStorage.removeItem('duka_user');
     // Don't leak the previous user's currency to the next user on this device
     localStorage.removeItem('duka_selling_currency');
+    localStorage.removeItem('duka_worker');
     await offlineData.clearCache();
     setUser(null);
     return { loggedOut: true, pending };
   }, []);
+
+  // Worker mode: the device swaps the owner's sign-in for a limited one that
+  // the server only lets sell. Everything saved on the device (costs, reports)
+  // is wiped and the app restarts, so nothing of the owner's stays in memory.
+  const restartAs = useCallback(async ({ token, user: account }, page) => {
+    localStorage.setItem('duka_token', token);
+    localStorage.setItem('duka_user', JSON.stringify(account));
+    localStorage.removeItem('duka_worker');
+    await offlineData.clearCache();
+    window.location.hash = page;
+    window.location.reload();
+  }, []);
+
+  const enterWorkerMode = useCallback(async () => {
+    try { await syncPendingOperations(); } catch { /* keep queue */ }
+    const { data } = await api.post('/auth/worker-mode');
+    await restartAs(data, '#/checkout');
+  }, [restartAs]);
+
+  const exitWorkerMode = useCallback(async (password) => {
+    const { data } = await api.post('/auth/worker-mode/exit', { password });
+    await restartAs(data, '#/workers');
+  }, [restartAs]);
+
+  // Locked or unlocked in another tab: this one must follow
+  const workerMode = Boolean(user?.workerMode);
+  useEffect(() => {
+    if (!user) return undefined;
+    const onStorage = (e) => {
+      if (e.key !== 'duka_user' || !e.newValue) return;
+      try {
+        if (Boolean(JSON.parse(e.newValue).workerMode) !== workerMode) window.location.reload();
+      } catch { /* ignore */ }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [user, workerMode]);
 
   const updateUser = useCallback((updates) => {
     setUser((prev) => {
@@ -177,6 +215,9 @@ export function AuthProvider({ children }) {
         refreshUser,
         hasEntitlement,
         isSubscriptionActive,
+        workerMode,
+        enterWorkerMode,
+        exitWorkerMode,
         loading,
       }}
     >
