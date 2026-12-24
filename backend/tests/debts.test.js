@@ -209,12 +209,28 @@ describe('Customer debts (database)', { skip: !process.env.TEST_MONGODB_URI }, (
     assert.equal(rows.find((x) => x.name === 'Aline').unpaidCredit, 2800);
   });
 
+  test('the receipt says the same later, whatever happens after', async () => {
+    await credit('Jean', 2, { customerPhone: '0788123456' });
+    await credit('Jean', 3);
+    const first = (await pay('jean|788123456', 2500, { key: 'payment-r1', method: 'momo' })).data.payment;
+    assert.deepEqual([first.amount, first.owedAfter, first.method, first.customerName, first.customerPhone], [2500, 2500, 'momo', 'Jean', '0788123456']);
+    assert.equal((await pay('jean|788123456', 2500)).data.payment.owedAfter, 0);
+    await credit('Jean', 4);
+    // A late repeat, and the list, both still show the first receipt
+    assert.deepEqual((await pay('jean|788123456', 2500, { key: 'payment-r1', method: 'momo' })).data.payment, first);
+    assert.deepEqual((await debts()).payments.find((p) => p.key === 'payment-r1'), first);
+    // Sent several times at once: one amount, the right one
+    const rs = await Promise.all(Array.from({ length: 5 }, () => pay('jean|788123456', 1000, { key: 'payment-r2' })));
+    assert.deepEqual(rs.map((r) => r.data.payment.owedAfter), Array(5).fill(3000));
+  });
+
   test('worker devices can take a payment, not cancel one or see past ones; shops are separate', async () => {
     await credit('Jean', 2);
     const worker = { mode: 'worker' };
     const list = await call('GET', '/debts', null, worker);
     assert.deepEqual([list.status, list.data.totalOwed, list.data.payments], [200, 2000, undefined]);
-    assert.equal((await pay('jean|', 500, { key: 'payment-w1' }, worker)).status, 201);
+    const paid = await pay('jean|', 500, { key: 'payment-w1' }, worker);
+    assert.deepEqual([paid.status, paid.data.payment.owedAfter], [201, 1500]);
     assert.equal((await call('DELETE', '/debts/payments/payment-w1', null, worker)).status, 403);
     assert.equal((await call('GET', '/debts', null, { as: other })).data.totalOwed, 0);
     assert.equal((await pay('jean|', 500, {}, { as: other })).status, 404);

@@ -76,9 +76,11 @@ async function getDebts(userId) {
   return { totalOwed: money(customers.reduce((sum, c) => sum + c.owed, 0)), customers };
 }
 
-const getPayments = (userId, limit = 50) => Sale.aggregate([
-  { $match: { userId, 'payments.0': { $exists: true } } },
+// The latest payments, or only the one with this key
+const getPayments = (userId, { key, limit = 50 } = {}) => Sale.aggregate([
+  { $match: { userId, ...(key ? { 'payments.key': key } : { 'payments.0': { $exists: true } }) } },
   { $unwind: '$payments' },
+  ...(key ? [{ $match: { 'payments.key': key } }] : []),
   { $group: {
     _id: '$payments.key',
     amount: { $sum: '$payments.amount' },
@@ -86,11 +88,13 @@ const getPayments = (userId, limit = 50) => Sale.aggregate([
     at: { $first: '$payments.at' },
     workerName: { $first: '$payments.workerName' },
     cancelledAt: { $first: '$payments.cancelledAt' },
+    owedAfter: { $first: '$payments.owedAfter' },
     customerName: { $first: '$customerName' },
+    customerPhone: { $max: '$customerPhone' },
   } },
   { $sort: { at: -1, _id: 1 } },
   { $limit: limit },
-  { $project: { _id: 0, key: '$_id', amount: { $round: ['$amount', 2] }, method: 1, at: 1, workerName: 1, cancelledAt: 1, customerName: 1 } },
+  { $project: { _id: 0, key: '$_id', amount: { $round: ['$amount', 2] }, method: 1, at: 1, workerName: 1, cancelledAt: 1, owedAfter: 1, customerName: 1, customerPhone: 1 } },
 ]);
 
 const paymentText = (sale) => `Payment from ${cleanName(sale.customerName) || 'customer'} for credit sale #${sale._id}`.slice(0, 500);
@@ -133,7 +137,7 @@ async function syncLedger(userId, saleId) {
 }
 
 // Record a payment for one customer, or for one sale. Without an amount, all
-// that is owed. Answers { paid, owed } or { error, owed }.
+// that is owed. Answers { paid, owed, payment } or { error, owed }.
 async function recordPayment(userId, { customerKey, saleId, amount, method, key, seller = {} }) {
   const at = new Date();
   let wanted = amount;
@@ -159,7 +163,17 @@ async function recordPayment(userId, { customerKey, saleId, amount, method, key,
     const next = mine.some((p) => p.cancelledAt) ? null : list.find((s) => !done.some((d) => String(d._id) === String(s._id)));
     if (!(left > 0) || !next) {
       for (const s of done) await syncLedger(userId, s._id);
-      return { paid, owed };
+      if (saleId) return { paid, owed };
+      // Read again: another request could have paid since the list was read
+      const now = (await openCustomers(userId)).customers.find((c) => c.key === customerKey)?.owed || 0;
+      // Kept with the payment, so a receipt printed later says the same
+      await Sale.updateMany(
+        { userId, 'payments.key': key },
+        { $set: { 'payments.$[p].owedAfter': now } },
+        { arrayFilters: [{ 'p.key': key, 'p.owedAfter': null }] }
+      );
+      const [payment] = await getPayments(userId, { key });
+      return { paid, owed: now, payment };
     }
 
     const before = open.find((s) => String(s._id) === String(next._id));

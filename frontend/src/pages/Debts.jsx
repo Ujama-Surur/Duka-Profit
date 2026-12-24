@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { HandCoins, X } from 'lucide-react';
 import api, { formatCurrency, formatDate, formatTime, newSaleKey } from '../utils/api';
+import PaymentReceipt from '../components/PaymentReceipt';
 import { DEBT_METHODS, loadDebts } from '../utils/debts';
 import { qtyText } from '../utils/quantity';
 import { saleWorker } from '../utils/workers';
@@ -15,7 +16,9 @@ export default function Debts() {
   const [search, setSearch] = useState('');
   const [paying, setPaying] = useState(null); // the customer
   const load = useCallback(async () => setData(await loadDebts()), []);
+  const [receipt, setReceipt] = useState(null); // a payment
   const close = useCallback(() => setPaying(null), []);
+  const closeReceipt = useCallback(() => setReceipt(null), []);
 
   useEffect(() => {
     load();
@@ -111,7 +114,12 @@ export default function Debts() {
                   </div>
                   {p.cancelledAt
                     ? <span className="badge badge-gray">{t('debtCancelled')}</span>
-                    : <button type="button" className="btn btn-ghost btn-sm" onClick={() => cancel(p)}>{t('debtCancel')}</button>}
+                    : (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        <button type="button" className="btn btn-outline btn-sm" aria-label={`${t('debtReceiptShow')}: ${p.customerName}, ${formatCurrency(p.amount)}`} onClick={() => setReceipt(p)}>{t('debtReceiptShow')}</button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => cancel(p)}>{t('debtCancel')}</button>
+                      </div>
+                    )}
                 </div>
               ))}
             </section>
@@ -119,12 +127,13 @@ export default function Debts() {
         </div>
       )}
 
-      {paying && <PaymentModal customer={paying} onClose={close} onSaved={load} />}
+      {paying && <PaymentModal customer={paying} onClose={close} onSaved={load} onReceipt={setReceipt} />}
+      {receipt && <PaymentReceipt payment={receipt} onClose={closeReceipt} />}
     </div>
   );
 }
 
-function PaymentModal({ customer, onClose, onSaved }) {
+function PaymentModal({ customer, onClose, onSaved, onReceipt }) {
   const { t } = useTranslation();
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('cash');
@@ -149,6 +158,7 @@ function PaymentModal({ customer, onClose, onSaved }) {
       toast.success(t('debtSaved', { paid: formatCurrency(data.paid), owed: formatCurrency(data.owed) }));
       onSaved();
       onClose();
+      if (data.payment && !data.payment.cancelledAt) onReceipt(data.payment);
     } catch (err) {
       const { code, owed, message } = err.response?.data || {};
       toast.error(code === 'TOO_MUCH' ? t('debtTooMuch', { amount: formatCurrency(owed) }) : message || t('debtSaveFailed'));

@@ -83,6 +83,8 @@ const saleSchema = new mongoose.Schema({
       workerName: String,
       shiftKey: String,
       cancelledAt: { type: Date, default: null },
+      // What the customer still owed right after, for the receipt
+      owedAfter: Number,
     }],
     default: undefined,
   },
