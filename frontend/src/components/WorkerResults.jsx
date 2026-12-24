@@ -92,6 +92,7 @@ export default function WorkerResults({ version }) {
                     value={r.cancelled ? `${r.cancelled} (${formatCurrency(r.cancelledAmount)})` : '0'}
                     color={r.cancelled ? 'var(--danger-700)' : undefined}
                   />
+                  <Figure label={t('discountsGiven')} value={formatCurrency(r.discounts)} />
                   <Figure label={t('workerUnpaidCredit')} value={formatCurrency(r.unpaidCredit)} color={r.unpaidCredit ? 'var(--amber-700)' : undefined} />
                 </div>
                 {methods.length > 0 && (

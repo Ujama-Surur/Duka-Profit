@@ -18,6 +18,8 @@ const ALLOWED = [
   ['POST', /^\/api\/workers\/[^/]+\/verify$/],
   ['GET', /^\/api\/shifts\/current\/[^/]+$/],
   ['PUT', /^\/api\/shifts\/[^/]+$/], // start or end a shift
+  ['GET', /^\/api\/debts$/],
+  ['POST', /^\/api\/debts\/payments$/], // take a payment, not cancel one
   ['GET', /^\/api\/currency\/settings$/],
   ['GET', /^\/api\/currency\/rate\/current$/],
   ['GET', /^\/api\/scanner\/pairing-qr$/],

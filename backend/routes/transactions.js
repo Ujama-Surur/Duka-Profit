@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const escapeRegex = require('../utils/escapeRegex');
 const { body, query, param } = require('express-validator');
 const Transaction = require('../models/Transaction');
@@ -7,6 +8,7 @@ const Order = require('../models/Order');
 const { protect } = require('../middleware/auth');
 const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { validate } = require('../middleware/validate');
+const { recordPayment, owedOn, syncLedger } = require('../services/debtService');
 
 const router = express.Router();
 
@@ -209,6 +211,17 @@ router.patch('/:id/pay', [
   validate,
 ], async (req, res, next) => {
   try {
+    // A credit sale: record a payment of all that is still owed
+    const waiting = await Transaction.findOne({ _id: req.params.id, userId: req.user._id, type: 'debit_waiting', source: 'sale' }).lean();
+    const sale = waiting?.referenceId && await Sale.findOne({ _id: waiting.referenceId, userId: req.user._id }).lean();
+    if (sale && (owedOn(sale) > 0 || sale.payments?.length)) {
+      const { error } = await recordPayment(req.user._id, { saleId: sale._id, method: 'cash', key: `all-${new mongoose.Types.ObjectId()}` });
+      // Paid by another tap a moment ago: that payment is already the income
+      if (error) await syncLedger(req.user._id, sale._id);
+      if (error) return res.status(400).json({ message: 'Only transactions waiting for payment can be marked as paid.' });
+      return res.json({ message: 'Transaction marked as paid successfully.' });
+    }
+
     // Atomic: two taps on "mark paid" must not both apply
     const transaction = await Transaction.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id, type: 'debit_waiting' },

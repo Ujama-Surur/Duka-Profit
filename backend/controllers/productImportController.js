@@ -1,6 +1,8 @@
 const csv = require('csv-parser');
 const { Readable } = require('stream');
 const Product = require('../models/Product');
+const UnitType = require('../models/UnitType');
+const { toQty, partProblem } = require('../utils/quantity');
 const { getRemainingProductSlots, FREE_PRODUCT_LIMIT } = require('../services/entitlementService');
 
 const parseCsvBuffer = (buffer) =>
@@ -12,6 +14,20 @@ const parseCsvBuffer = (buffer) =>
       .on('end', () => resolve(rows))
       .on('error', reject);
   });
+
+// "KG" or "kg" in a file becomes the shop's own "Kilogram" when the shop has a
+// unit with that name or short name. Other names are kept as written.
+const DEFAULT_UNITS = ['pieces', 'box', 'kg', 'whole sack', 'liter', 'meter', 'pack'];
+const unitFinder = async (userId) => {
+  const own = await UnitType.find({ userId }).select('name abbreviation').lean();
+  const known = new Map(DEFAULT_UNITS.map((name) => [name, name]));
+  for (const u of own) if (u.abbreviation) known.set(u.abbreviation.trim().toLowerCase(), u.name);
+  for (const u of own) known.set(u.name.trim().toLowerCase(), u.name);
+  return (value) => {
+    const text = String(value || '').trim().replace(/\s+/g, ' ');
+    return known.get(text.toLowerCase()) || text;
+  };
+};
 
 const importProductsCsv = async (req, res) => {
   try {
@@ -35,6 +51,8 @@ const importProductsCsv = async (req, res) => {
     }
 
     const userId = req.user._id;
+    const findUnit = await unitFinder(userId);
+    const defaultUnit = findUnit(req.body.defaultUnit).slice(0, 50) || 'pieces';
     const failedRecords = [];
     const validRecords = [];
 
@@ -46,6 +64,7 @@ const importProductsCsv = async (req, res) => {
       const quantityRaw = getMappedValue(row, 'quantity');
       const expiryRaw = getMappedValue(row, 'expiryDate');
       const costRaw = getMappedValue(row, 'cost');
+      const unit = findUnit(getMappedValue(row, 'unit'));
 
       const name = String(nameRaw || '').trim();
       const price = Number(priceRaw);
@@ -85,14 +104,20 @@ const importProductsCsv = async (req, res) => {
         return;
       }
 
+      if (unit.length > 50) {
+        failedRecords.push({ row: rowNumber, name, barcode, error: 'unit is too long' });
+        return;
+      }
+
       validRecords.push({
         row: rowNumber,
         name,
         price,
         barcode: barcode || undefined,
-        quantity: Math.floor(quantity),
+        quantity: toQty(quantity),
         expiryDate,
         cost,
+        unit,
       });
     });
 
@@ -103,7 +128,7 @@ const importProductsCsv = async (req, res) => {
         userId,
         barcode: { $in: barcodes },
         isActive: true,
-      }).select('_id barcode');
+      }).select('_id barcode unitType');
       existing.forEach((p) => existingByBarcode.set(p.barcode, p));
     }
 
@@ -114,6 +139,9 @@ const importProductsCsv = async (req, res) => {
     for (const record of validRecords) {
       const existing = record.barcode ? existingByBarcode.get(record.barcode) : null;
 
+      const unitType = record.unit || existing?.unitType || defaultUnit;
+      const problem = partProblem({ productName: record.name, unitType }, record.quantity);
+
       if (existing) {
         if (skipDuplicates && !replaceExisting) {
           skippedCount += 1;
@@ -121,14 +149,19 @@ const importProductsCsv = async (req, res) => {
           continue;
         }
         if (replaceExisting) {
-          // Only overwrite what the CSV actually provides. The CSV has no cost
-          // or category column, so keep the product's existing cost price
+          if (problem) {
+            failedRecords.push({ row: record.row, name: record.name, barcode: record.barcode, error: problem });
+            continue;
+          }
+          // Only overwrite what the CSV actually provides. Without a cost or
+          // unit column, and as there is no category column, keep the product's existing cost price
           // (resetting it to 0 made every later sale look like 100% profit),
           // category and expiry date.
           const setPayload = {
             productName: record.name,
             sellingPrice: record.price,
             ...(record.cost !== null ? { costPrice: record.cost } : {}),
+            ...(record.unit ? { unitType: record.unit } : {}),
             quantity: record.quantity,
             stock: record.quantity,
             ...(record.expiryDate ? { expirationDate: record.expiryDate, category: 'food' } : {}),
@@ -148,8 +181,13 @@ const importProductsCsv = async (req, res) => {
         continue;
       }
 
+      if (problem) {
+        failedRecords.push({ row: record.row, name: record.name, barcode: record.barcode, error: problem });
+        continue;
+      }
       createDocs.push({
         userId,
+        unitType,
         productName: record.name,
         sellingPrice: record.price,
         // Without a cost column the product starts at cost 0; the import

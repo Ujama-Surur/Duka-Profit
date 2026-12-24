@@ -67,10 +67,10 @@ describe('Worker mode rules', () => {
     }
     assert.ok(total > 80, `only ${total} routes found`);
     assert.deepEqual(allowed.sort(), [
-      'GET /api/auth/me', 'GET /api/currency/rate/current', 'GET /api/currency/settings',
+      'GET /api/auth/me', 'GET /api/currency/rate/current', 'GET /api/currency/settings', 'GET /api/debts',
       'GET /api/products', 'GET /api/products/barcode/:code', 'GET /api/sales', 'GET /api/scanner/pairing-qr',
       'GET /api/shifts/current/:workerId', 'GET /api/workers/roster', 'GET /api/workers/today/:id',
-      'POST /api/auth/worker-mode/exit', 'POST /api/sales', 'POST /api/sales/batch-sync',
+      'POST /api/auth/worker-mode/exit', 'POST /api/debts/payments', 'POST /api/sales', 'POST /api/sales/batch-sync',
       'POST /api/sales/checkout', 'POST /api/workers/:id/verify', 'PUT /api/shifts/:key',
     ]);
   });

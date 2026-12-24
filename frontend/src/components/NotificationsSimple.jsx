@@ -15,7 +15,7 @@ const ALERT_TYPES = {
   running_out: { text: 'alertRunningOut', page: '/products' },
   profit_down: { text: 'alertProfitDown', page: '/dashboard' },
   profit_up: { text: 'alertProfitUp', page: '/dashboard' },
-  credit_overdue: { text: 'alertCreditOverdue', page: '/finance' },
+  credit_overdue: { text: 'alertCreditOverdue', page: '/debts' },
   slow_moving: { text: 'alertSlowMoving', page: '/products' },
 };
 

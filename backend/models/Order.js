@@ -14,7 +14,7 @@ const orderItemSchema = new mongoose.Schema({
   quantity: {
     type: Number,
     required: true,
-    min: [1, 'Quantity must be at least 1'],
+    min: [0.001, 'Quantity must be more than 0'],
   },
   buyingPrice: {
     type: Number,

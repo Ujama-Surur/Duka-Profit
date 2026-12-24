@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
 import DualPrice from '../components/DualPrice';
+import QtyInput from '../components/QtyInput';
+import { lineProfit, lineTotal, qtyText, sellsInParts, shortUnit, toQty } from '../utils/quantity';
 import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import { useAuth } from '../context/AuthContext';
 import { getCurrentWorker, saleWorker, useCurrentWorker } from '../utils/workers';
@@ -68,6 +70,8 @@ export default function Sales() {
     if (form.productId) {
       const p = products.find(p => p._id === form.productId);
       setSelectedProduct(p || null);
+      // 0.5 left over from a product sold by weight can't be half a phone
+      if (p && !sellsInParts(p.unitType)) setForm(prev => (Number.isInteger(prev.quantity) ? prev : { ...prev, quantity: 1 }));
     } else {
       setSelectedProduct(null);
     }
@@ -149,17 +153,20 @@ export default function Sales() {
     }
   }, [historyDateRange, historyDateFrom, historyDateTo, loading, loadSales, workerMode && worker?._id]);
 
+  const parts = sellsInParts(selectedProduct?.unitType);
+  const step = parts ? 0.25 : 1;
+
   const validate = () => {
     const errs = {};
     if (selectedProduct && selectedProduct.category === 'food' && !selectedProduct.expirationDate) {
       errs.productId = 'Expiration date required for food items';
     }
     if (!form.productId) errs.productId = 'Please select a product';
-    if (!form.quantity || form.quantity < 1) errs.quantity = 'Quantity must be at least 1';
+    if (!form.quantity) errs.quantity = t(parts ? 'qtyInvalid' : 'qtyWholeOnly');
     
     // Check stock availability
     if (selectedProduct && form.quantity > selectedProduct.stock) {
-      errs.quantity = `Only ${selectedProduct.stock} units available`;
+      errs.quantity = `Only ${qtyText(selectedProduct.stock, selectedProduct.unitType)} available`;
     }
     
     // Check expiration (only for food items)
@@ -179,12 +186,12 @@ export default function Sales() {
 
   const calcProfit = () => {
     if (!selectedProduct || !form.quantity) return 0;
-    return (selectedProduct.sellingPrice - selectedProduct.costPrice) * form.quantity;
+    return lineProfit(calcRevenue(), selectedProduct.costPrice, form.quantity);
   };
 
   const calcRevenue = () => {
     if (!selectedProduct || !form.quantity) return 0;
-    return selectedProduct.sellingPrice * form.quantity;
+    return lineTotal(selectedProduct.sellingPrice, form.quantity);
   };
 
   const handleSubmit = async (e) => {
@@ -252,6 +259,7 @@ export default function Sales() {
         items: [{
           productName: selectedProduct?.productName,
           quantity: form.quantity,
+          unitType: selectedProduct?.unitType,
           unitPrice: selectedProduct?.sellingPrice,
           subtotal: calcRevenue()
         }]
@@ -314,7 +322,7 @@ export default function Sales() {
     const itemsHtml = (sale.items || []).map(item => `
       <tr>
         <td>${escapeHtml(item.productName)}</td>
-        <td>${escapeHtml(item.quantity)}</td>
+        <td>${escapeHtml(qtyText(item.quantity, item.unitType))}</td>
         <td>${formatCurrency(item.unitPrice)}</td>
         <td>${formatCurrency(item.subtotal)}</td>
       </tr>
@@ -482,7 +490,7 @@ export default function Sales() {
                     <div style={{marginTop:8,fontSize:12}}>
                       <span style={{color:'var(--text-muted)',fontWeight:600}}>Stock: </span>
                       <span style={{color: selectedProduct.stock <= selectedProduct.lowStockThreshold ? 'var(--red)' : 'var(--green-primary)',fontWeight:700}}>
-                        {selectedProduct.stock || 0} units
+                        {parts ? qtyText(selectedProduct.stock || 0, selectedProduct.unitType) : `${selectedProduct.stock || 0} units`}
                         {selectedProduct.stock <= selectedProduct.lowStockThreshold && ' (Low Stock)'}
                       </span>
                     </div>
@@ -511,28 +519,27 @@ export default function Sales() {
               <div className="form-group">
                 <label className="form-label" htmlFor="sale-quantity-input" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Hash size={16} /> {t('quantity')}</label>
                 <div className={styles.quantityRow}>
-                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: Math.max(1, p.quantity - 1)}))} aria-label="Decrease quantity">−</button>
-                  <input
+                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: Math.max(step, toQty((p.quantity || 0) - step))}))} aria-label="Decrease quantity">−</button>
+                  <QtyInput
                     id="sale-quantity-input"
-                    className={`form-input form-input-lg ${styles.qtyInput} ${errors.quantity ? 'error' : ''}`}
-                    type="number"
-                    min="1"
-                    max={selectedProduct?.stock || 999}
+                    className={`form-input form-input-lg ${styles.qtyInput}`}
+                    invalid={Boolean(errors.quantity)}
                     value={form.quantity}
-                    onChange={e => setForm(prev => ({...prev, quantity: Math.max(1, parseInt(e.target.value) || 1)}))}
+                    unitType={selectedProduct?.unitType}
+                    onChange={qty => setForm(prev => ({...prev, quantity: qty}))}
                   />
-                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: p.quantity + 1}))} aria-label="Increase quantity">＋</button>
+                  <button type="button" className={styles.qtyBtn} onClick={() => setForm(p => ({...p, quantity: toQty((p.quantity || 0) + step)}))} aria-label="Increase quantity">＋</button>
                 </div>
                 {/* Quick quantity buttons */}
                 <div className={styles.quickQty}>
-                  {[1,2,3,5,10,20].map(q => (
+                  {(parts ? [0.25,0.5,0.75,1,2,5] : [1,2,3,5,10,20]).map(q => (
                     <button
                       key={q}
                       type="button"
                       className={`${styles.quickQtyBtn} ${form.quantity === q ? styles.quickQtyBtnActive : ''} ${selectedProduct && q > selectedProduct.stock ? styles.quickQtyBtnDisabled : ''}`}
                       onClick={() => quickQuantity(q)}
                       disabled={selectedProduct && q > selectedProduct.stock}
-                      title={selectedProduct && q > selectedProduct.stock ? `Only ${selectedProduct.stock} units available` : undefined}
+                      title={selectedProduct && q > selectedProduct.stock ? `Only ${qtyText(selectedProduct.stock, selectedProduct.unitType)} available` : undefined}
                     >
                       {q}
                     </button>
@@ -602,7 +609,7 @@ export default function Sales() {
               )}
 
               {/* Profit preview */}
-              {selectedProduct && form.quantity >= 1 && (
+              {selectedProduct && form.quantity > 0 && (
                 <div className={styles.profitPreview}>
                   <div className={styles.profitPreviewItem} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Banknote size={18} color="var(--text-muted)" />
@@ -801,7 +808,7 @@ export default function Sales() {
                         )}
                       </p>
                       <p className={styles.saleMeta}>
-                        {sale.quantity} unit{sale.quantity !== 1 ? 's' : ''} · {formatTime(sale.createdAt)}
+                        {sellsInParts(sale.unitType || sale.product?.unitType) ? qtyText(sale.quantity, sale.unitType || sale.product?.unitType) : `${sale.quantity} unit${sale.quantity !== 1 ? 's' : ''}`} · {formatTime(sale.createdAt)}
                         <span style={{ marginLeft: 8, color: 'var(--text-muted)', fontWeight: 600 }}>
                           ({formatCurrency(sale.revenue || sale.totalAmount || 0)})
                         </span>
@@ -874,7 +881,7 @@ export default function Sales() {
               <h3 id="void-modal-title" style={{ fontSize: 18, fontWeight: 800 }}>Void This Sale?</h3>
               <p style={{ color: "var(--text-muted)", marginTop: 8, fontSize: '13.5px' }}>
                 Are you sure you want to void sale of{" "}
-                <strong>{voidConfirmSale.productName || voidConfirmSale.product?.productName || 'product'}</strong> ({voidConfirmSale.quantity} units)?
+                <strong>{voidConfirmSale.productName || voidConfirmSale.product?.productName || 'product'}</strong> ({voidConfirmSale.quantity} {sellsInParts(voidConfirmSale.unitType) ? shortUnit(voidConfirmSale.unitType) : 'units'})?
                 This will reverse the financial entry and restore product inventory.
                 The voided sale is kept in the records.
               </p>

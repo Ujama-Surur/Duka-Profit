@@ -4,8 +4,9 @@ import toast from 'react-hot-toast';
 import { useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api, { formatCurrency, formatDate } from '../utils/api';
+import { MAX_PERCENT } from '../utils/discount';
 import styles from './Settings.module.css';
-import { User, Receipt, Globe, Lock, Key, Info, Save, CheckCircle, DollarSign, Check, AlertTriangle, Crown, Sparkles, RefreshCw } from 'lucide-react';
+import { User, Tag, Receipt, Globe, Lock, Key, Info, Save, CheckCircle, DollarSign, Check, AlertTriangle, Crown, Sparkles, RefreshCw } from 'lucide-react';
 
 import { SUPPORTED_CURRENCIES, ROUNDING_OPTIONS } from '../utils/currencyUtils';
 
@@ -59,6 +60,7 @@ export default function Settings() {
   const SECTIONS = [
     { key: 'account', icon: <User size={20} />, label: 'Account' },
     { key: 'currency', icon: <DollarSign size={20} />, label: 'Currency & Pricing' },
+    { key: 'discounts', icon: <Tag size={20} />, label: t('discountsTitle') },
     { key: 'receipts', icon: <Receipt size={20} />, label: 'Receipts' },
     { key: 'language', icon: <Globe size={20} />, label: t('language') },
     { key: 'security', icon: <Lock size={20} />, label: 'Security' },
@@ -73,6 +75,8 @@ export default function Settings() {
     receiptHeader: user?.receiptHeader || '',
     receiptFooter: user?.receiptFooter || 'Thank you for your business!'
   });
+  // On its own, so saving the name or receipt never sends an old limit back
+  const [maxDiscount, setMaxDiscount] = useState(String(user?.maxDiscountPercent ?? 0));
   const [passwords, setPasswords] = useState({ current: '', newPass: '', confirm: '' });
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
@@ -177,6 +181,20 @@ export default function Settings() {
       const { data } = await api.put('/auth/profile', profile);
       updateUser(data.user);
       toast.success(t('profileUpdated'));
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to update profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const saveDiscount = async (e) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const { data } = await api.put('/auth/profile', { maxDiscountPercent: Number(maxDiscount) || 0 });
+      updateUser(data.user);
+      toast.success(t('discountsSaved'));
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to update profile');
     } finally {
@@ -489,6 +507,33 @@ export default function Settings() {
                   </button>
                 </form>
               )}
+            </div>
+          )}
+
+          {/* Discounts */}
+          {activeSection === 'discounts' && (
+            <div className="card">
+              <h2 className={styles.sectionTitle} style={{display:'flex',alignItems:'center',gap:8}}><Tag size={20} /> {t('discountsTitle')}</h2>
+              <p style={{color:'var(--text-muted)',fontSize:14,marginBottom:20}}>{t('discountsIntro')}</p>
+              <form onSubmit={saveDiscount} className={styles.form}>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="settings-max-discount">{t('discountLimit')}</label>
+                  <input
+                    id="settings-max-discount"
+                    type="number"
+                    min="0"
+                    max={MAX_PERCENT}
+                    step="any"
+                    className="form-input"
+                    value={maxDiscount}
+                    onChange={e => setMaxDiscount(e.target.value)}
+                  />
+                  <span className="form-hint">{t('discountLimitHint')}</span>
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={savingProfile}>
+                  {savingProfile ? '...' : <><Save size={16} style={{marginRight:6}} /> {t('save')}</>}
+                </button>
+              </form>
             </div>
           )}
 

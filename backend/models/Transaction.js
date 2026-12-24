@@ -30,6 +30,8 @@ const transactionSchema = new mongoose.Schema({
   referenceId: {
     type: mongoose.Schema.Types.ObjectId,
   },
+  // A part payment on a credit sale (Sale.payments.key)
+  paymentKey: String,
   description: {
     type: String,
     trim: true,
@@ -47,5 +49,10 @@ const transactionSchema = new mongoose.Schema({
 transactionSchema.index({ userId: 1, date: -1 });
 transactionSchema.index({ userId: 1, type: 1 });
 transactionSchema.index({ userId: 1, category: 1 });
+transactionSchema.index({ userId: 1, referenceId: 1 });
+transactionSchema.index(
+  { userId: 1, referenceId: 1, paymentKey: 1 },
+  { unique: true, partialFilterExpression: { paymentKey: { $type: 'string' } } }
+);
 
 module.exports = mongoose.model('Transaction', transactionSchema);

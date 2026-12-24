@@ -74,6 +74,7 @@ export default function WorkerShifts({ params }) {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 12 }}>
                 <Figure label={t('shiftOpeningCash')} value={formatCurrency(s.openingCash)} />
                 <Figure label={t('shiftCashSales')} value={formatCurrency(s.cashSales)} />
+                {s.cashDebts > 0 && <Figure label={t('shiftDebts')} value={formatCurrency(s.cashDebts)} />}
                 <Figure label={t('shiftExpected')} value={formatCurrency(s.expectedCash)} />
                 {!s.isOpen && <Figure label={t('shiftCounted')} value={formatCurrency(s.closingCash)} />}
                 {!s.isOpen && <Figure label={t('shiftDifference')} value={result(s).text} color={result(s).color} />}

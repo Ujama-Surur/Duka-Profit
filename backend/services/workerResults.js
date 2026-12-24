@@ -39,6 +39,7 @@ const emptyRow = (worker) => ({
   revenue: 0,
   profit: 0,
   unpaidCredit: 0,
+  discounts: 0,
   cancelled: 0,
   cancelledAmount: 0,
   byMethod: Object.fromEntries(METHODS.map((m) => [m, 0])),
@@ -59,7 +60,8 @@ async function getWorkerResults(userId, { start, end }) {
           sales: { $sum: 1 },
           revenue: { $sum: '$revenue' },
           profit: { $sum: '$profit' },
-          unpaid: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'unpaid'] }, '$revenue', 0] } },
+          discounts: { $sum: '$discount' },
+          unpaid: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'unpaid'] }, { $subtract: ['$revenue', { $ifNull: ['$paidAmount', 0] }] }, 0] } },
         },
       },
     ]),
@@ -83,6 +85,7 @@ async function getWorkerResults(userId, { start, end }) {
     row.sales += g.sales;
     row.revenue += g.revenue;
     row.profit += g.profit;
+    row.discounts += g.discounts;
     row.byMethod[g._id.method] += g.revenue;
     // Cash sales are also stored as "unpaid": only credit is really owed
     if (g._id.method === 'credit') row.unpaidCredit += g.unpaid;
@@ -95,7 +98,7 @@ async function getWorkerResults(userId, { start, end }) {
 
   const list = [...rows.values()];
   for (const row of list) {
-    for (const key of ['revenue', 'profit', 'unpaidCredit', 'cancelledAmount']) row[key] = money(row[key]);
+    for (const key of ['revenue', 'profit', 'discounts', 'unpaidCredit', 'cancelledAmount']) row[key] = money(row[key]);
     for (const m of METHODS) row.byMethod[m] = money(row.byMethod[m]);
   }
   return list.sort((a, b) =>

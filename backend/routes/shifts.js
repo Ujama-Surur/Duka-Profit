@@ -94,18 +94,37 @@ router.get('/', [
       ]),
     ]);
 
+    // Credit paid back in cash also goes into the drawer. A payment cancelled
+    // after the count was still in it, like a cancelled sale above.
+    const debtCash = await Sale.aggregate([
+      // Naming voidedAt keeps voided sales in (see models/Sale.js)
+      { $match: { userId, voidedAt: { $ne: 0 }, $or: [{ 'payments.shiftKey': { $in: shifts.map((s) => s.key) } }, { 'payments.at': inRange }] } },
+      { $unwind: '$payments' },
+      { $match: { 'payments.method': 'cash', 'payments.workerId': { $ne: null } } },
+      { $replaceRoot: { newRoot: '$payments' } },
+    ]);
+    const paidBackIn = (s) => debtCash
+      .filter((p) => p.shiftKey === s.key && String(p.workerId) === String(s.workerId)
+        && (!p.cancelledAt || (s.closedAt && p.cancelledAt > s.closedAt)))
+      .reduce((sum, p) => sum + p.amount, 0);
+    const paidBackOutside = debtCash
+      .filter((p) => !p.shiftKey && !p.cancelledAt && p.at >= range.start && p.at < range.end)
+      .reduce((sum, p) => sum + p.amount, 0);
+
     res.json({
       more: shifts.length > MAX_LISTED,
-      cashOutsideShifts: money(outside[0]?.cash),
+      cashOutsideShifts: money((outside[0]?.cash || 0) + paidBackOutside),
       shifts: shifts.slice(0, MAX_LISTED).map((s) => {
         const cashSales = money(s.sold[0]?.cash);
-        const expectedCash = money(s.openingCash + cashSales);
+        const cashDebts = money(paidBackIn(s));
+        const expectedCash = money(s.openingCash + cashSales + cashDebts);
         return {
           ...view(s),
           closedByOwner: s.closedByOwner,
           note: s.note,
           sales: s.sold[0]?.count || 0,
           cashSales,
+          cashDebts,
           expectedCash,
           difference: s.isOpen ? null : money(s.closingCash - expectedCash),
         };

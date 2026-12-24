@@ -100,7 +100,7 @@ async function overdueCredit(userId, now) {
         createdAt: { $lt: new Date(now - RULES.creditOverdueDays * DAY) },
       },
     },
-    { $group: { _id: null, amount: { $sum: '$revenue' }, count: { $sum: 1 } } },
+    { $group: { _id: null, amount: { $sum: { $subtract: ['$revenue', { $ifNull: ['$paidAmount', 0] }] } }, count: { $sum: 1 } } },
   ]);
   return { amount: row?.amount || 0, count: row?.count || 0 };
 }

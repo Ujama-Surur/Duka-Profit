@@ -563,7 +563,8 @@ let pC;
   const pays = await Promise.all([1, 2, 3].map(() => api('PATCH', `/transactions/${tx?._id}/pay`, { token: tokC })));
   const paidOk = pays.filter((r) => r.status === 200);
   check(`FINANCE: 3 parallel "mark paid" -> 1 success (got ${paidOk.length})`, paidOk.length === 1, pays.map((r) => r.status).join(','));
-  check('FINANCE: description marked [PAID] once', paidOk[0]?.data?.transaction?.description?.startsWith('[PAID] ') && !paidOk[0].data.transaction.description.startsWith('[PAID] [PAID]'), brief(paidOk[0] || pays[0]));
+  const after = (await api('GET', '/transactions?limit=200', { token: tokC })).data.transactions.filter((x) => String(x.referenceId) === String(credit.data?._id));
+  check('FINANCE: the paid credit sale is income once, nothing waiting', after.length === 1 && after[0].type === 'income' && after[0].amount === tx?.amount, JSON.stringify(after));
 }
 
 // ---------- CSV import with a cost column ----------

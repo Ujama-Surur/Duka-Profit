@@ -3,6 +3,9 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import api, { formatCurrency, offlineData } from '../utils/api';
 import DualPrice from '../components/DualPrice';
+import QtyInput from '../components/QtyInput';
+import { useUnitNames } from '../utils/units';
+import { qtyText, sellsInParts, toQty } from '../utils/quantity';
 import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import { SUPPORTED_CURRENCIES, calculateReplacementCost } from '../utils/currencyUtils';
 import BarcodeScanner from '../components/BarcodeScanner';
@@ -20,6 +23,7 @@ const defaultForm = {
   expirationDate: '', 
   lowStockThreshold: '10', 
   category: 'other',
+  unitType: 'pieces',
   pricingMode: 'fixed',
   currency: 'USD',
   baseCost: '',
@@ -31,6 +35,7 @@ export default function StockIn() {
   const [showScanner, setShowScanner] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
   const [form, setForm] = useState(defaultForm);
+  const units = useUnitNames(form.unitType);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
@@ -132,8 +137,8 @@ export default function StockIn() {
   };
 
   const handleStockUpdate = async () => {
-    if (!existingProduct || stockUpdateQty < 1) {
-      toast.error('Invalid quantity');
+    if (!existingProduct || !stockUpdateQty) {
+      toast.error(t(sellsInParts(existingProduct?.unitType) ? 'qtyInvalid' : 'qtyWholeOnly'));
       return;
     }
 
@@ -198,9 +203,11 @@ export default function StockIn() {
       errs.sellingPrice = 'Selling price must be higher than cost price';
     }
     
-    const quantityNum = parseInt(form.quantity);
+    const quantityNum = toQty(form.quantity);
     if (!form.quantity || isNaN(quantityNum) || quantityNum < 0) {
       errs.quantity = 'Quantity must be a non-negative number';
+    } else if (!Number.isInteger(quantityNum) && !sellsInParts(form.unitType)) {
+      errs.quantity = t('qtyWholeOnly');
     }
     
     if (form.category === 'food' && !form.expirationDate) {
@@ -220,7 +227,8 @@ export default function StockIn() {
     try {
       const payload = {
         ...form,
-        stock: form.quantity,
+        quantity: toQty(form.quantity),
+        stock: toQty(form.quantity),
         barcode: form.barcode?.trim() || undefined,
         costPrice: form.costPrice ? parseFloat(form.costPrice) : (form.baseCost && form.purchaseExchangeRate ? parseFloat(form.baseCost) * parseFloat(form.purchaseExchangeRate) : 0),
         sellingPrice: parseFloat(form.sellingPrice),
@@ -420,22 +428,21 @@ export default function StockIn() {
                   <button 
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setStockUpdateQty(Math.max(1, stockUpdateQty - 1))}
+                    onClick={() => setStockUpdateQty(stockUpdateQty > 1 ? toQty(stockUpdateQty - 1) : stockUpdateQty || 1)}
                   >
                     −
                   </button>
-                  <input
-                    className="form-input"
-                    type="number"
-                    min="1"
+                  <QtyInput
                     value={stockUpdateQty}
-                    onChange={(e) => setStockUpdateQty(Math.max(1, parseInt(e.target.value) || 1))}
+                    unitType={existingProduct.unitType}
+                    aria-label={t('quantity')}
+                    onChange={setStockUpdateQty}
                     style={{ textAlign: 'center', width: '100px' }}
                   />
                   <button 
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setStockUpdateQty(stockUpdateQty + 1)}
+                    onClick={() => setStockUpdateQty(toQty((stockUpdateQty || 0) + 1))}
                   >
                     ＋
                   </button>
@@ -493,7 +500,7 @@ export default function StockIn() {
                   onClick={handleStockUpdate}
                   disabled={saving}
                 >
-                  {saving ? '...' : `Add ${stockUpdateQty} to Stock`}
+                  {saving ? '...' : `Add ${qtyText(stockUpdateQty ?? '?', existingProduct.unitType)} to Stock`}
                 </button>
                 <button 
                   className="btn btn-ghost"
@@ -664,11 +671,26 @@ export default function StockIn() {
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Initial Stock</label>
+                  <label className="form-label" htmlFor="stockin-unit">Unit Type</label>
+                  <select
+                    id="stockin-unit"
+                    className="form-input"
+                    value={form.unitType}
+                    onChange={(e) => setForm(prev => ({ ...prev, unitType: e.target.value }))}
+                  >
+                    {units.map(u => <option key={u} value={u}>{u.charAt(0).toUpperCase() + u.slice(1)}</option>)}
+                  </select>
+                  {sellsInParts(form.unitType) && <span className="form-hint">{t('qtyPartsHint', { unit: form.unitType })}</span>}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="stockin-quantity">Initial Stock</label>
                   <input
+                    id="stockin-quantity"
                     className={`form-input ${errors.quantity ? 'error' : ''}`}
                     type="number"
                     min="0"
+                    step={sellsInParts(form.unitType) ? '0.001' : '1'}
                     value={form.quantity}
                     onChange={(e) => setForm(prev => ({ ...prev, quantity: e.target.value }))}
                   />

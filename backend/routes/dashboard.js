@@ -68,7 +68,7 @@ router.get('/', async (req, res) => {
             profit: {
               $cond: [
                 { $ifNull: ['$items.productId', false] },
-                { $multiply: [{ $subtract: ['$items.unitPrice', '$items.costPrice'] }, '$items.quantity'] },
+                { $subtract: ['$items.subtotal', { $multiply: ['$items.costPrice', '$items.quantity'] }] },
                 '$profit',
               ],
             },

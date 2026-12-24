@@ -3,6 +3,11 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import DualPrice from '../components/DualPrice';
+import QtyInput from '../components/QtyInput';
+import BargainPrice from '../components/BargainPrice';
+import { bargainOk, priceOf } from '../utils/discount';
+import { itemCount, lineProfit, lineTotal, qtyText, sellsInParts, toQty } from '../utils/quantity';
+import { DEBT_METHODS, loadDebts, owedOn } from '../utils/debts';
 import { useExchangeRate, useOnPricesUpdated } from '../utils/livePrices';
 import api, { formatCurrency, formatDate, formatTime, offlineData, newSaleKey } from '../utils/api';
 import BarcodeScanner from '../components/BarcodeScanner';
@@ -35,6 +40,10 @@ export default function Checkout() {
   const [paymentMethod, setPaymentMethod] = useState('cash');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  // Credit: the part the customer pays straight away, and who already owes
+  const [paidNow, setPaidNow] = useState('');
+  const [paidNowMethod, setPaidNowMethod] = useState('cash');
+  const [debtors, setDebtors] = useState([]);
   const [showReceipt, setShowReceipt] = useState(null);
   const [allHistory, setSalesHistory] = useState([]);
   // Worker mode: each worker sees only their own sales
@@ -136,7 +145,7 @@ export default function Checkout() {
     if (!changed) return;
     setCart(prev => prev.map(item => {
       const p = byId.get(item._id);
-      return p ? { ...item, sellingPrice: p.sellingPrice, costPrice: p.costPrice } : item;
+      return p ? { ...item, sellingPrice: p.sellingPrice, costPrice: p.costPrice, lowestPrice: p.lowestPrice, bargain: undefined } : item;
     }));
     toast('Prices changed with the exchange rate. The cart total has been updated.', { duration: 6000 });
   });
@@ -169,10 +178,13 @@ export default function Checkout() {
           paymentMethod: row.paymentMethod,
           customerName: row.customerName,
           customerPhone: row.customerPhone,
+          paymentStatus: row.paymentStatus,
+          paidAmount: row.paidAmount,
           workerId: row.workerId,
           workerName: row.workerName,
           items: [],
           totalAmount: 0,
+          discount: 0,
         };
         byId.set(row._id, sale);
       }
@@ -181,10 +193,12 @@ export default function Checkout() {
       sale.items.push({
         productName: row.productName || row.product?.productName || 'Item',
         quantity: row.quantity,
+        unitType: row.unitType,
         unitPrice,
         subtotal,
       });
       sale.totalAmount += subtotal;
+      sale.discount += row.discount || 0;
     }
     return [...byId.values()];
   };
@@ -272,12 +286,12 @@ export default function Checkout() {
       const existing = prev.find(item => item._id === product._id);
       if (existing) {
         if (existing.quantity >= product.stock) {
-          toast.error(`Only ${product.stock} units available`);
+          toast.error(`Only ${qtyText(product.stock, product.unitType)} available`);
           return prev;
         }
         return prev.map(item => 
           item._id === product._id 
-            ? { ...item, quantity: item.quantity + 1 }
+            ? { ...item, quantity: Math.min(toQty(item.quantity + 1), product.stock) }
             : item
         );
       }
@@ -285,18 +299,23 @@ export default function Checkout() {
         toast.error('Product is out of stock');
         return prev;
       }
-      return [...prev, { ...product, quantity: 1 }];
+      // The last 0.4 kg can still be sold
+      return [...prev, { ...product, quantity: Math.min(1, product.stock) }];
     });
   };
 
-  const updateQuantity = (productId, newQty) => {
+  const updateQuantity = (productId, value) => {
+    // null: the text in the field can't be used. The line stays, but can't be charged.
+    const newQty = value === null ? null : toQty(value);
     const product = products.find(p => p._id === productId);
-    if (newQty <= 0) {
+    if (newQty !== null && newQty <= 0) {
       removeFromCart(productId);
       return;
     }
     if (product && newQty > product.stock) {
-      toast.error(`Only ${product.stock} units available`);
+      toast.error(`Only ${qtyText(product.stock, product.unitType)} available`);
+      // A typed amount stays in the field, so it must not be charged
+      setCart(prev => prev.map(item => (item._id === productId ? { ...item, quantity: null } : item)));
       return;
     }
     setCart(prev => 
@@ -308,28 +327,60 @@ export default function Checkout() {
     );
   };
 
+  const setBargain = (productId, bargain) =>
+    setCart(prev => prev.map(item => (item._id === productId ? { ...item, bargain } : item)));
+
+  // + and − move by a quarter for things sold by weight
+  const stepOf = (item) => (sellsInParts(item.unitType) ? 0.25 : 1);
+
   const removeFromCart = (productId) => {
     setCart(prev => prev.filter(item => item._id !== productId));
   };
 
-  const cartTotal = cart.reduce((sum, item) => sum + (item.sellingPrice * item.quantity), 0);
+  const lineOf = (item) => lineTotal(priceOf(item), item.quantity || 0);
+  const lineDiscount = (item) => toQty(lineTotal(item.sellingPrice, item.quantity || 0) - lineOf(item));
+  const cartTotal = toQty(cart.reduce((sum, item) => sum + lineOf(item), 0));
+  const cartDiscount = toQty(cart.reduce((sum, item) => sum + lineDiscount(item), 0));
   const cartProfit = cart.reduce((sum, item) => {
-    const profitPerUnit = item.sellingPrice - item.costPrice;
-    return sum + (profitPerUnit * item.quantity);
+    return sum + lineProfit(lineOf(item), item.costPrice, item.quantity || 0);
   }, 0);
 
   useEffect(() => {
     saleKeyRef.current = null;
-  }, [cart, paymentMethod, customerName]);
+  }, [cart, paymentMethod, customerName, paidNow, paidNowMethod]);
+
+  useEffect(() => {
+    if (paymentMethod !== 'credit') return undefined;
+    let stale = false;
+    loadDebts().then(({ customers }) => !stale && setDebtors(customers));
+    return () => { stale = true; };
+  }, [paymentMethod]);
+  const paidPart = paymentMethod === 'credit' ? Number(paidNow) || 0 : 0;
+  const sameName = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+  const already = customerName.trim() ? debtors.filter(d => sameName(d.name) === sameName(customerName)).reduce((sum, d) => sum + d.owed, 0) : 0;
 
   const handleCheckout = async () => {
     if (cart.length === 0) {
       toast.error('Cart is empty');
       return;
     }
+    const unclear = cart.find(item => !item.quantity);
+    if (unclear) {
+      toast.error(t('qtyCheck', { name: unclear.productName }));
+      return;
+    }
+    const badPrice = cart.find(item => !bargainOk(item));
+    if (badPrice) {
+      toast.error(t('bargainCheck', { name: badPrice.productName }));
+      return;
+    }
 
     if (paymentMethod === 'credit' && (!customerName || !customerName.trim())) {
       toast.error('Customer name is required for sales on credit');
+      return;
+    }
+    if (paidPart > 0 && paidPart >= cartTotal) {
+      toast.error(t('debtPaidNowCheck'));
       return;
     }
 
@@ -342,15 +393,21 @@ export default function Checkout() {
           productId: item._id,
           productName: item.productName,
           quantity: item.quantity,
-          unitPrice: item.sellingPrice,
+          unitType: item.unitType,
+          unitPrice: priceOf(item),
+          ...(priceOf(item) < item.sellingPrice
+            ? { bargainPrice: item.bargain, listPrice: item.sellingPrice, discount: lineDiscount(item) }
+            : {}),
           costPrice: item.costPrice,
-          subtotal: item.sellingPrice * item.quantity,
+          subtotal: lineOf(item),
         })),
         totalAmount: cartTotal,
+        discount: cartDiscount || undefined,
         totalProfit: cartProfit,
         paymentMethod,
         customerName: paymentMethod === 'credit' ? customerName : undefined,
         customerPhone: paymentMethod === 'credit' ? customerPhone : undefined,
+        paidNow: paidPart > 0 ? { amount: paidPart, method: paidNowMethod } : undefined,
         ...saleWorker(),
       };
 
@@ -370,6 +427,7 @@ export default function Checkout() {
           ...saleData,
           _id: `offline_${Date.now()}`,
           createdAt: new Date().toISOString(),
+          paidAmount: paidPart || undefined,
           offline: true,
         };
         toast('Sale saved offline', { icon: <WifiOff size={16} /> });
@@ -391,7 +449,7 @@ export default function Checkout() {
       const updatedProducts = products.map(p => {
         const cartItem = cart.find(c => c._id === p._id);
         if (cartItem) {
-          return { ...p, stock: p.stock - cartItem.quantity };
+          return { ...p, stock: toQty(p.stock - cartItem.quantity) };
         }
         return p;
       });
@@ -407,8 +465,13 @@ export default function Checkout() {
       setPaymentMethod('cash');
       setCustomerName('');
       setCustomerPhone('');
+      setPaidNow('');
+      setPaidNowMethod('cash');
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to complete sale');
+      // The owner changed the limit meanwhile: show the new one on the line
+      const { code, productId, lowestPrice } = err.response?.data || {};
+      if (code === 'PRICE_TOO_LOW') setCart(prev => prev.map(item => (item._id === productId ? { ...item, lowestPrice } : item)));
     } finally {
       setProcessing(false);
     }
@@ -445,7 +508,7 @@ export default function Checkout() {
     // Items table
     const tableData = sale.items.map(item => [
       item.productName,
-      item.quantity,
+      qtyText(item.quantity, item.unitType),
       formatCurrency(item.unitPrice),
       formatCurrency(item.subtotal),
     ]);
@@ -459,7 +522,12 @@ export default function Checkout() {
     });
     
     // Total
-    const finalY = doc.lastAutoTable.finalY + 10;
+    let finalY = doc.lastAutoTable.finalY + 10;
+    if (sale.discount > 0) {
+      doc.setFontSize(10);
+      doc.text(`Discount: -${formatCurrency(sale.discount)}`, 190, finalY, { align: 'right' });
+      finalY += 7;
+    }
     doc.setFontSize(12);
     doc.setFont(undefined, 'bold');
     doc.text(`Total: ${formatCurrency(sale.totalAmount)}`, 190, finalY, { align: 'right' });
@@ -475,6 +543,10 @@ export default function Checkout() {
       const debtorText = `Customer: ${sale.customerName}${sale.customerPhone ? ` (${sale.customerPhone})` : ''}`;
       doc.text(debtorText, 190, finalY + 14, { align: 'right' });
       messageOffset = 26;
+      if (sale.paidAmount > 0) {
+        doc.text(`Paid: ${formatCurrency(sale.paidAmount)}   Still owed: ${formatCurrency(owedOn(sale))}`, 190, finalY + 20, { align: 'right' });
+        messageOffset = 32;
+      }
     }
     
     // Thank you message
@@ -525,19 +597,21 @@ export default function Checkout() {
               ${sale.items.map(item => `
                 <tr>
                   <td>${escapeHtml(item.productName)}</td>
-                  <td>${item.quantity}</td>
+                  <td>${escapeHtml(qtyText(item.quantity, item.unitType))}</td>
                   <td>${formatCurrency(item.unitPrice)}</td>
                   <td>${formatCurrency(item.subtotal)}</td>
                 </tr>
               `).join('')}
             </tbody>
           </table>
+          ${sale.discount > 0 ? `<div class="payment">Discount: -${formatCurrency(sale.discount)}</div>` : ''}
           <div class="total">Total: ${formatCurrency(sale.totalAmount)}</div>
           <div class="payment">Payment: ${escapeHtml(sale.paymentMethod || 'CASH')}</div>
           ${sale.paymentMethod === 'credit' && sale.customerName ? `
             <div style="text-align: right; color: #444; font-size: 13px; margin-top: 5px;">
               <strong>Customer:</strong> ${escapeHtml(sale.customerName)}
               ${sale.customerPhone ? `<br/><strong>Phone:</strong> ${escapeHtml(sale.customerPhone)}` : ''}
+              ${sale.paidAmount > 0 ? `<br/><strong>Paid:</strong> ${formatCurrency(sale.paidAmount)}<br/><strong>Still owed:</strong> ${formatCurrency(owedOn(sale))}` : ''}
             </div>
           ` : ''}
           <div class="thank-you">${escapeHtml(user?.receiptFooter || 'Thank you for your purchase!')}</div>
@@ -553,6 +627,10 @@ export default function Checkout() {
   return (
     <>
       <style>{`
+        /* Without this a wide child pushes the page past the phone's screen */
+        .checkout-grid > * {
+          min-width: 0;
+        }
         @media (max-width: 1024px) {
           .checkout-grid {
             grid-template-columns: 1fr !important;
@@ -845,7 +923,7 @@ export default function Checkout() {
                               borderRadius: '999px',
                               padding: '2px 7px'
                             }}>
-                              x{inCart.quantity}
+                              {sellsInParts(inCart.unitType) ? qtyText(inCart.quantity ?? '?', inCart.unitType) : `x${inCart.quantity ?? '?'}`}
                             </span>
                           )}
 
@@ -873,7 +951,7 @@ export default function Checkout() {
                               fontWeight: 600,
                               color: isOutOfStock ? '#DC2626' : product.stock <= 5 ? '#D97706' : 'var(--text-muted)'
                             }}>
-                              {isOutOfStock ? 'Out' : `${product.stock} left`}
+                              {isOutOfStock ? 'Out' : `${qtyText(product.stock, product.unitType)} left`}
                             </span>
                           </div>
                         </div>
@@ -898,7 +976,7 @@ export default function Checkout() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
                   <h2 style={{ fontSize: '17px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
                     <ShoppingCart size={19} style={{ color: 'var(--green-primary)' }} />
-                    Active Cart ({cart.reduce((s, i) => s + i.quantity, 0)} items)
+                    Active Cart ({itemCount(cart)} items)
                   </h2>
                   {cart.length > 0 && (
                     <button 
@@ -942,6 +1020,7 @@ export default function Checkout() {
                         className="cart-item"
                         style={{ 
                           display: 'flex', 
+                          flexWrap: 'wrap',
                           alignItems: 'center', 
                           gap: '10px',
                           padding: '10px 12px',
@@ -950,7 +1029,8 @@ export default function Checkout() {
                           border: '1px solid var(--border)'
                         }}
                       >
-                        <div style={{ flex: 1, minWidth: 0 }}>
+                        {/* On a phone the quantity buttons move to a row below */}
+                        <div style={{ flex: '1 1 190px', minWidth: 0 }}>
                           <p style={{
                             fontWeight: 700,
                             fontSize: '13px',
@@ -962,26 +1042,33 @@ export default function Checkout() {
                             {item.productName}
                           </p>
                           <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
-                            {formatCurrency(item.sellingPrice)} × {item.quantity} = <strong>{formatCurrency(item.sellingPrice * item.quantity)}</strong>
+                            {priceOf(item) < item.sellingPrice && <s style={{ marginRight: 4 }}>{formatCurrency(item.sellingPrice)}</s>}
+                            {formatCurrency(priceOf(item))} × {qtyText(item.quantity ?? '?', item.unitType)} = <strong>{formatCurrency(lineOf(item))}</strong>
                           </p>
+                          <BargainPrice item={item} onChange={(price) => setBargain(item._id, price)} />
                         </div>
 
                         {/* Quantity Stepper */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginLeft: 'auto' }}>
                           <button 
                             className="btn btn-ghost btn-sm"
-                            onClick={() => updateQuantity(item._id, item.quantity - 1)}
+                            onClick={() => updateQuantity(item._id, (item.quantity || 0) - stepOf(item))}
                             aria-label={`Decrease quantity of ${item.productName}`}
                             style={{ padding: '4px 8px', height: '28px', minWidth: '28px', borderRadius: '6px' }}
                           >
                             <Minus size={13} />
                           </button>
-                          <span style={{ fontWeight: 700, fontSize: '13px', minWidth: '22px', textAlign: 'center' }}>
-                            {item.quantity}
-                          </span>
+                          <QtyInput
+                            value={item.quantity}
+                            unitType={item.unitType}
+                            onChange={(qty) => updateQuantity(item._id, qty)}
+                            invalid={!item.quantity}
+                            aria-label={t('qtyOf', { name: item.productName })}
+                            style={{ width: '58px', height: '30px', minHeight: 0, padding: '2px 4px', fontWeight: 700, fontSize: '13px', textAlign: 'center' }}
+                          />
                           <button 
                             className="btn btn-ghost btn-sm"
-                            onClick={() => updateQuantity(item._id, item.quantity + 1)}
+                            onClick={() => updateQuantity(item._id, Math.min((item.quantity || 0) + stepOf(item), item.stock))}
                             aria-label={`Increase quantity of ${item.productName}`}
                             disabled={item.quantity >= item.stock}
                             style={{ padding: '4px 8px', height: '28px', minWidth: '28px', borderRadius: '6px' }}
@@ -1013,14 +1100,20 @@ export default function Checkout() {
                     gap: '8px'
                   }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px', color: 'var(--text-muted)' }}>
-                      <span>Subtotal ({cart.reduce((s, i) => s + i.quantity, 0)} items)</span>
-                      <span style={{ fontWeight: 600 }}>{formatCurrency(cartTotal)}</span>
+                      <span>Subtotal ({itemCount(cart)} items)</span>
+                      <span style={{ fontWeight: 600 }}>{formatCurrency(toQty(cartTotal + cartDiscount))}</span>
                     </div>
+                    {cartDiscount > 0 && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px', color: 'var(--text-muted)' }}>
+                        <span>{t('discount')}</span>
+                        <span style={{ fontWeight: 600 }}>-{formatCurrency(cartDiscount)}</span>
+                      </div>
+                    )}
                     {!workerMode && (
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
                         <span style={{ color: 'var(--green-primary)', fontWeight: 600 }}>Expected Profit</span>
                         <span className="profit-pill" style={{ fontSize: '12px', padding: '2px 8px' }}>
-                          +{formatCurrency(cartProfit)}
+                          {cartProfit < 0 ? '' : '+'}{formatCurrency(cartProfit)}
                         </span>
                       </div>
                     )}
@@ -1102,6 +1195,7 @@ export default function Checkout() {
                             placeholder="Customer name *"
                             aria-label="Customer name"
                             className="form-input"
+                            list="known-debtors"
                             value={customerName}
                             onChange={e => setCustomerName(e.target.value)}
                             style={{ padding: '8px 12px', fontSize: '13px' }}
@@ -1118,6 +1212,46 @@ export default function Checkout() {
                             style={{ padding: '8px 12px', fontSize: '13px' }}
                           />
                         </div>
+                        <datalist id="known-debtors">
+                          {[...new Set(debtors.map(d => d.name))].map(name => <option key={name} value={name} />)}
+                        </datalist>
+                        {already > 0 && (
+                          <p style={{ color: '#B91C1C', fontSize: '12.5px', margin: 0 }}>
+                            {t('debtAlready', { name: customerName.trim(), amount: formatCurrency(already) })}
+                          </p>
+                        )}
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            autoComplete="off"
+                            placeholder={t('debtPaidNow')}
+                            aria-label={t('debtPaidNow')}
+                            className={`form-input ${paidPart > 0 && paidPart >= cartTotal ? 'error' : ''}`}
+                            value={paidNow}
+                            onChange={e => {
+                              const next = e.target.value.replace(',', '.');
+                              if (/^\d*(\.\d{0,2})?$/.test(next)) setPaidNow(next);
+                            }}
+                            style={{ padding: '8px 12px', fontSize: '13px', flex: 1, minWidth: 0 }}
+                          />
+                          <select
+                            className="form-input"
+                            aria-label={t('debtMethod')}
+                            value={paidNowMethod}
+                            onChange={e => setPaidNowMethod(e.target.value)}
+                            style={{ padding: '8px 10px', fontSize: '13px', width: 'auto' }}
+                          >
+                            {DEBT_METHODS.map(m => <option key={m} value={m}>{t(`workerPay_${m}`)}</option>)}
+                          </select>
+                        </div>
+                        {paidPart > 0 && (paidPart < cartTotal ? (
+                          <p style={{ fontSize: '12.5px', fontWeight: 700, margin: 0 }}>
+                            {t('debtLeft')}: {formatCurrency(toQty(cartTotal - paidPart))}
+                          </p>
+                        ) : (
+                          <p role="alert" style={{ color: '#B91C1C', fontSize: '12.5px', margin: 0 }}>{t('debtPaidNowCheck')}</p>
+                        ))}
                       </div>
                     )}
 
@@ -1203,6 +1337,8 @@ export default function Checkout() {
                       <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', margin: 0 }}>
                         {formatDate(new Date(sale.createdAt))} at {formatTime(sale.createdAt)} · {sale.items?.length || 1} item(s)
                         {sale.customerName && ` · Customer: ${sale.customerName}`}
+                        {owedOn(sale) > 0 && ` · ${t('debtLeft')}: ${formatCurrency(owedOn(sale))}`}
+                        {sale.discount > 0 && ` · ${t('discount')}: ${formatCurrency(sale.discount)}`}
                         {sale.workerName && ` · ${t('workerSoldBy', { name: sale.workerName })}`}
                       </p>
                     </div>
@@ -1260,7 +1396,7 @@ export default function Checkout() {
                   {showReceipt.items?.map((item, i) => (
                     <tr key={i} style={{ borderBottom: '1px solid #ddd' }}>
                       <td style={{ padding: '8px' }}>{item.productName}</td>
-                      <td style={{ padding: '8px', textAlign: 'center' }}>{item.quantity}</td>
+                      <td style={{ padding: '8px', textAlign: 'center' }}>{qtyText(item.quantity, item.unitType)}</td>
                       <td style={{ padding: '8px', textAlign: 'right' }}>{formatCurrency(item.unitPrice)}</td>
                       <td style={{ padding: '8px', textAlign: 'right' }}>{formatCurrency(item.subtotal)}</td>
                     </tr>
@@ -1269,6 +1405,9 @@ export default function Checkout() {
               </table>
 
               <div style={{ textAlign: 'right', marginBottom: '8px' }}>
+                {showReceipt.discount > 0 && (
+                  <p style={{ fontSize: '14px', color: '#444' }}>Discount: -{formatCurrency(showReceipt.discount)}</p>
+                )}
                 <p style={{ fontSize: '18px', fontWeight: 800 }}>
                   Total: {formatCurrency(showReceipt.totalAmount)}
                 </p>
@@ -1279,6 +1418,12 @@ export default function Checkout() {
                   <p style={{ fontSize: '13px', color: '#444', marginTop: '4px' }}>
                     <strong>Customer:</strong> {showReceipt.customerName}
                     {showReceipt.customerPhone && <> ({showReceipt.customerPhone})</>}
+                  </p>
+                )}
+                {showReceipt.paymentMethod === 'credit' && showReceipt.paidAmount > 0 && (
+                  <p style={{ fontSize: '14px', color: '#444', marginTop: '4px' }}>
+                    Paid: {formatCurrency(showReceipt.paidAmount)}<br />
+                    <strong>Still owed: {formatCurrency(owedOn(showReceipt))}</strong>
                   </p>
                 )}
               </div>

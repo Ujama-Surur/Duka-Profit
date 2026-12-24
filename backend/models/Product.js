@@ -55,6 +55,13 @@ const productSchema = new mongoose.Schema({
     default: 0,
     min: [0, 'Stock cannot be negative'],
   },
+  // The product's own bargaining limit in percent; null = the shop's limit
+  maxDiscountPercent: {
+    type: Number,
+    default: null,
+    min: 0,
+    max: 90,
+  },
   lowStockThreshold: {
     type: Number,
     default: 10,
@@ -64,10 +71,6 @@ const productSchema = new mongoose.Schema({
     type: Number,
     default: 0,
     min: [0, 'Quantity cannot be negative'],
-    validate: {
-      validator: Number.isInteger,
-      message: 'Quantity must be a whole number',
-    },
   },
   expirationDate: {
     type: Date,

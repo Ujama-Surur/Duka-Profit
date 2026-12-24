@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
+const { toQty, partProblem, stockChange } = require('../utils/quantity');
 const exchangeRateService = require('../services/exchangeRateService');
 const { protect } = require('../middleware/auth');
 const { requireEntitlement } = require('../middleware/subscriptionAuth');
@@ -61,20 +62,23 @@ router.post('/', async (req, res, next) => {
     if (productIds.some(id => !mongoose.isValidObjectId(id))) {
       return res.status(400).json({ message: 'Each item must reference a valid product' });
     }
-    const ownedCount = await Product.countDocuments({ _id: { $in: productIds }, userId: req.user._id });
-    if (ownedCount !== productIds.length) {
+    const owned = await Product.find({ _id: { $in: productIds }, userId: req.user._id }).select('productName unitType').lean();
+    const ownedById = new Map(owned.map(p => [String(p._id), p]));
+    if (owned.length !== productIds.length) {
       return res.status(400).json({ message: 'One or more products were not found in your shop' });
     }
 
-    // Approving an order adds its quantities to stock, so a negative or
-    // fractional quantity (or a negative price) would quietly corrupt stock
+    // Approving an order adds its quantities to stock, so a negative
+    // quantity, half a phone or a negative price would quietly corrupt stock
     // and cost figures. Reject the order instead of guessing.
     const isMoney = (v) => v === undefined || v === null || v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1e12);
     for (const [index, item] of items.entries()) {
-      const qty = Number(item.quantity);
-      if (!Number.isInteger(qty) || qty < 1 || qty > 1000000) {
-        return res.status(400).json({ message: `Line ${index + 1}: quantity must be a whole number from 1 to 1,000,000` });
+      const qty = toQty(item.quantity);
+      if (!(qty > 0 && qty <= 1000000)) {
+        return res.status(400).json({ message: `Line ${index + 1}: quantity must be more than 0 and at most 1,000,000` });
       }
+      const problem = partProblem(ownedById.get(String(item.product)), qty);
+      if (problem) return res.status(400).json({ message: `Line ${index + 1}: ${problem}` });
       if (!isMoney(item.buyingPrice) || !isMoney(item.sellingPrice) || !isMoney(item.baseCost)) {
         return res.status(400).json({ message: `Line ${index + 1}: prices must be 0 or more` });
       }
@@ -93,7 +97,7 @@ router.post('/', async (req, res, next) => {
     const orderItems = items.map(item => ({
       product: item.product,
       productName: String(item.productName || '').trim().slice(0, 200),
-      quantity: Number(item.quantity),
+      quantity: toQty(item.quantity),
       buyingPrice: parseFloat(item.buyingPrice) || 0,
       sellingPrice: parseFloat(item.sellingPrice) || 0,
       purchaseCurrency: item.purchaseCurrency ? String(item.purchaseCurrency).toUpperCase() : undefined,
@@ -211,7 +215,8 @@ router.put('/:id/approve', async (req, res, next) => {
 
         const result = await Product.updateOne(
           { _id: product._id, userId: req.user._id },
-          { $inc: { stock: item.quantity, quantity: item.quantity }, $set: set }
+          stockChange(item.quantity, { counter: true, set }),
+          { updatePipeline: true }
         );
         if (result.matchedCount === 0) {
           throw new Error(`Product ${item.productName} was removed during approval`);
@@ -222,7 +227,8 @@ router.put('/:id/approve', async (req, res, next) => {
       // Undo the stock already added and release the order back to pending
       await Promise.all(applied.map(item => Product.updateOne(
         { _id: item.product, userId: req.user._id },
-        { $inc: { stock: -item.quantity, quantity: -item.quantity } }
+        stockChange(-item.quantity, { counter: true }),
+        { updatePipeline: true }
       ).catch(() => {})));
       await Order.updateOne(
         { _id: order._id },

@@ -39,6 +39,7 @@ import {
   CreditCard,
   LayoutGrid,
   Users,
+  HandCoins,
 } from 'lucide-react';
 
 const ICON = 18;
@@ -51,6 +52,7 @@ const NAV_SECTIONS = [
       { path: '/checkout', icon: ShoppingCart, key: 'checkout', premiumOnly: true, badge: 'POS' },
       { path: '/stock-in', icon: PlusSquare, key: 'stockIn', premiumOnly: true },
       { path: '/sales', icon: Receipt, key: 'sales' },
+      { path: '/debts', icon: HandCoins, key: 'debts', premiumOnly: true },
     ],
   },
   {
@@ -93,7 +95,7 @@ const ALL_ITEMS = NAV_SECTIONS.flatMap((s) => s.items);
 
 // Worker mode: selling only
 const WORKER_SECTIONS = [
-  { ...NAV_SECTIONS[0], items: NAV_SECTIONS[0].items.filter((i) => ['/checkout', '/sales'].includes(i.path)) },
+  { ...NAV_SECTIONS[0], items: NAV_SECTIONS[0].items.filter((i) => ['/checkout', '/sales', '/debts'].includes(i.path)) },
 ];
 
 const isTypingTarget = (el) =>
@@ -203,6 +205,7 @@ const LayoutEnhanced = () => {
   const tabs = workerMode ? [
     { path: saleRoute, icon: ShoppingCart, label: t(saleRoute === '/sales' ? 'sales' : 'checkout'), primary: true },
     ...(saleRoute === '/sales' ? [] : [{ path: '/sales', icon: Receipt, label: t('sales') }]),
+    { path: '/debts', icon: HandCoins, label: t('debts') },
   ] : [
     { path: '/dashboard', icon: TrendingUp, label: t('dashboard') },
     hasPremiumAccess
@@ -365,7 +368,7 @@ const LayoutEnhanced = () => {
 
         <div className={styles.content}>
           <div className={styles.contentInner}>
-            {(hasPremiumAccess || workerMode) && ['/checkout', '/sales'].includes(location.pathname) && <ShiftBar />}
+            {(hasPremiumAccess || workerMode) && ['/checkout', '/sales', '/debts'].includes(location.pathname) && <ShiftBar />}
             <Outlet />
           </div>
         </div>

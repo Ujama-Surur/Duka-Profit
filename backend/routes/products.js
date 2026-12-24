@@ -7,6 +7,8 @@ const { protect } = require('../middleware/auth');
 const { requireEntitlement } = require('../middleware/subscriptionAuth');
 const { getRemainingProductSlots, FREE_PRODUCT_LIMIT } = require('../services/entitlementService');
 const { validate } = require('../middleware/validate');
+const { toQty, partProblem, quantityRule, stockChange } = require('../utils/quantity');
+const { lowestPrice } = require('../utils/discount');
 
 const router = express.Router();
 const upload = multer({
@@ -34,12 +36,22 @@ const importUpload = (req, res, next) => {
 // All routes protected
 router.use(protect);
 
+// A product as the app gets it: with the lowest price a cashier may agree to.
+// Worker devices never get the cost, so they can't work it out themselves.
+const forShop = (req, product) => product && ({
+  ...product.toJSON(),
+  lowestPrice: lowestPrice(product, req.user.maxDiscountPercent),
+});
+
+// '' and null mean: use the shop's limit
+const percentOrNull = (value) => (value === undefined || value === null || value === '' ? null : Number(value));
+
 // GET /api/products
 router.get('/', async (req, res) => {
   try {
     const products = await Product.find({ userId: req.user._id, isActive: true })
       .sort({ createdAt: -1 });
-    res.json(products);
+    res.json(products.map((p) => forShop(req, p)));
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch products.' });
   }
@@ -79,7 +91,7 @@ router.get('/barcode/:code', requireEntitlement('BARCODE'), async (req, res) => 
       return res.status(404).json({ found: false, message: 'Product not found' });
     }
 
-    res.json({ found: true, product });
+    res.json({ found: true, product: forShop(req, product) });
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch product by barcode.' });
   }
@@ -91,10 +103,11 @@ router.post('/', [
   body('barcode').optional({ values: 'falsy' }).trim().isLength({ max: 200 }).withMessage('Barcode is too long'),
   body('costPrice').optional().isFloat({ min: 0 }).withMessage('Cost price must be a positive number'),
   body('sellingPrice').optional().isFloat({ min: 0 }).withMessage('Selling price must be a positive number'),
-  body('quantity').optional().isInt({ min: 0 }).withMessage('Quantity must be a non-negative integer'),
+  quantityRule('quantity', { min: 0, message: 'Quantity must be 0 or more' }).optional(),
   body('expirationDate').optional({ values: 'falsy' }).isISO8601().withMessage('Expiration date must be a valid date'),
-  body('stock').optional().isInt({ min: 0 }).withMessage('Stock must be a non-negative integer'),
+  quantityRule('stock', { min: 0, message: 'Stock must be 0 or more' }).optional(),
   body('lowStockThreshold').optional().isInt({ min: 0 }).withMessage('Low stock threshold must be a non-negative integer'),
+  body('maxDiscountPercent').optional({ values: 'falsy' }).isFloat({ min: 0, max: 90 }).withMessage('The discount limit must be from 0 to 90 percent.'),
   body('category').optional({ values: 'falsy' }).trim().isLength({ max: 100 }),
   body('unitType').optional({ values: 'falsy' }).trim().isLength({ max: 50 }),
   body('pricingMode').optional().isIn(['fixed', 'currency_linked', 'replacement_protected']),
@@ -179,7 +192,9 @@ router.post('/', [
     const finalSellingPrice = parsedSell > 0 ? parsedSell : suggestedSellingPrice;
 
     // Accept either `quantity` or `stock` as the opening stock (both are validated above)
-    const openingStock = parseInt(quantity || stock || 0, 10);
+    const openingStock = toQty(Number(quantity) || Number(stock) || 0);
+    const problem = partProblem({ productName, unitType }, openingStock);
+    if (problem) return res.status(400).json({ message: problem });
 
     const productData = {
       userId: req.user._id,
@@ -190,6 +205,7 @@ router.post('/', [
       quantity: openingStock,
       stock: openingStock,
       lowStockThreshold: parseInt(lowStockThreshold || 10),
+      maxDiscountPercent: percentOrNull(req.body.maxDiscountPercent),
       category: category || 'other',
       unitType: unitType || 'pieces',
       productImageUrl,
@@ -210,7 +226,7 @@ router.post('/', [
     
     const product = await Product.create(productData);
 
-    res.status(201).json(product);
+    res.status(201).json(forShop(req, product));
   } catch (err) {
     if (err.code === 11000) {
       if (err.keyPattern?.barcode) {
@@ -229,22 +245,27 @@ router.post('/', [
 router.patch('/:id/adjust-stock', [
   param('id').isMongoId().withMessage('Invalid product ID'),
   body('delta')
-    .isInt({ min: -1000000, max: 1000000 }).withMessage('Adjustment must be a whole number')
+    .isFloat({ min: -1000000, max: 1000000 }).withMessage('Adjustment must be a number')
     .bail()
-    .custom(v => parseInt(v, 10) !== 0).withMessage('Adjustment cannot be zero'),
+    .custom(v => toQty(v) !== 0).withMessage('Adjustment cannot be zero'),
   body('reason').optional().trim().isLength({ max: 200 }),
   validate,
 ], async (req, res) => {
   try {
-    const delta = parseInt(req.body.delta, 10);
+    const delta = toQty(req.body.delta);
     const filter = { _id: req.params.id, userId: req.user._id };
+    if (!Number.isInteger(delta)) {
+      const current = await Product.findOne(filter).select('productName unitType').lean();
+      const problem = current && partProblem(current, delta);
+      if (problem) return res.status(400).json({ message: problem });
+    }
     // Removing stock must never take it below zero
     if (delta < 0) filter.stock = { $gte: -delta };
 
     const product = await Product.findOneAndUpdate(
       filter,
-      { $inc: { stock: delta, quantity: delta } },
-      { new: true }
+      stockChange(delta, { counter: true }),
+      { new: true, updatePipeline: true }
     );
 
     if (!product) {
@@ -257,7 +278,7 @@ router.patch('/:id/adjust-stock', [
       });
     }
 
-    res.json(product);
+    res.json(forShop(req, product));
   } catch (err) {
     res.status(500).json({ message: 'Failed to adjust stock.' });
   }
@@ -269,10 +290,11 @@ router.put('/:id', [
   body('barcode').optional({ values: 'falsy' }).trim().isLength({ max: 200 }).withMessage('Barcode is too long'),
   body('costPrice').optional().isFloat({ min: 0 }),
   body('sellingPrice').optional().isFloat({ min: 0 }),
-  body('quantity').optional().isInt({ min: 0 }).withMessage('Quantity must be a non-negative integer'),
+  quantityRule('quantity', { min: 0, message: 'Quantity must be 0 or more' }).optional(),
   body('expirationDate').optional({ values: 'falsy' }).isISO8601().withMessage('Expiration date must be a valid date'),
-  body('stock').optional().isInt({ min: 0 }).withMessage('Stock must be a non-negative integer'),
+  quantityRule('stock', { min: 0, message: 'Stock must be 0 or more' }).optional(),
   body('lowStockThreshold').optional().isInt({ min: 0 }).withMessage('Low stock threshold must be a non-negative integer'),
+  body('maxDiscountPercent').optional({ values: 'falsy' }).isFloat({ min: 0, max: 90 }).withMessage('The discount limit must be from 0 to 90 percent.'),
   body('category').optional({ values: 'falsy' }).trim().isLength({ max: 100 }),
   body('unitType').optional({ values: 'falsy' }).trim().isLength({ max: 50 }),
   body('pricingMode').optional().isIn(['fixed', 'currency_linked', 'replacement_protected']),
@@ -281,7 +303,7 @@ router.put('/:id', [
   body('purchaseExchangeRate').optional({ values: 'falsy' }).isFloat({ gt: 0 }),
   body('targetMargin').optional({ values: 'falsy' }).isFloat({ min: 0 }),
   body('priceReviewRequired').optional().isBoolean(),
-  body('stockBefore').optional().isInt({ min: 0 }).withMessage('stockBefore must be a non-negative integer'),
+  quantityRule('stockBefore', { min: 0, message: 'stockBefore must be 0 or more' }).optional(),
   validate,
 ], async (req, res) => {
   try {
@@ -327,10 +349,20 @@ router.put('/:id', [
     // sale made while the form was open would be silently undone.
     const relativeStock = req.body.stockBefore !== undefined && (stock !== undefined || quantity !== undefined);
     const stockDelta = relativeStock
-      ? parseInt(stock !== undefined ? stock : quantity, 10) - parseInt(req.body.stockBefore, 10)
+      ? toQty(Number(stock !== undefined ? stock : quantity) - Number(req.body.stockBefore))
       : 0;
+    // Checked when the stock or the unit changes, not on every save
+    const newStock = stock !== undefined ? stock : quantity;
+    const unitChanged = unitType !== undefined && unitType !== product.unitType;
+    if (unitChanged || (newStock !== undefined && (!relativeStock || stockDelta !== 0))) {
+      const problem = partProblem(
+        { productName: productName || product.productName, unitType: unitType !== undefined ? unitType : product.unitType },
+        toQty(newStock !== undefined ? newStock : product.stock || 0)
+      );
+      if (problem) return res.status(400).json({ message: problem });
+    }
 
-    if (quantity !== undefined && !relativeStock) product.quantity = parseInt(quantity);
+    if (quantity !== undefined && !relativeStock) product.quantity = toQty(quantity);
     if (unitType !== undefined) product.unitType = unitType;
     if (productImageUrl !== undefined) product.productImageUrl = productImageUrl;
     if (pricingMode !== undefined) product.pricingMode = pricingMode;
@@ -373,8 +405,9 @@ router.put('/:id', [
       return res.status(400).json({ message: 'Expiration date is required for food items.' });
     }
     
-    if (stock !== undefined && !relativeStock) product.stock = parseInt(stock);
+    if (stock !== undefined && !relativeStock) product.stock = toQty(stock);
     if (lowStockThreshold !== undefined) product.lowStockThreshold = parseInt(lowStockThreshold);
+    if (req.body.maxDiscountPercent !== undefined) product.maxDiscountPercent = percentOrNull(req.body.maxDiscountPercent);
 
     await product.save();
 
@@ -383,15 +416,15 @@ router.put('/:id', [
       if (stockDelta < 0) filter.stock = { $gte: -stockDelta };
       const adjusted = await Product.findOneAndUpdate(
         filter,
-        { $inc: { stock: stockDelta, quantity: stockDelta } },
-        { new: true }
+        stockChange(stockDelta, { counter: true }),
+        { new: true, updatePipeline: true }
       );
       if (!adjusted) {
         const current = await Product.findById(product._id);
         return res.status(409).json({
           message: `Your other changes were saved, but stock was not: only ${current?.stock ?? 0} left now (sales were made while you were editing).`,
           code: 'STOCK_CHANGED',
-          product: current,
+          product: forShop(req, current),
         });
       }
       product.stock = adjusted.stock;
@@ -417,7 +450,7 @@ router.put('/:id', [
       }).catch(e => console.error('PriceChangeHistory log error:', e));
     }
 
-    res.json(product);
+    res.json(forShop(req, product));
   } catch (err) {
     if (err.code === 11000 && err.keyPattern?.barcode) {
       return res.status(400).json({ message: 'A product with this barcode already exists.' });

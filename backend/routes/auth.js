@@ -443,11 +443,12 @@ router.put(
     body("storeName").optional().trim().isLength({ max: 100 }),
     body("receiptHeader").optional().trim().isLength({ max: 500 }),
     body("receiptFooter").optional().trim().isLength({ max: 500 }),
+    body("maxDiscountPercent").optional().isFloat({ min: 0, max: 90 }).withMessage("The discount limit must be from 0 to 90 percent."),
     validate,
   ],
   async (req, res) => {
     try {
-      const { name, email, storeName, receiptHeader, receiptFooter } = req.body;
+      const { name, email, storeName, receiptHeader, receiptFooter, maxDiscountPercent } = req.body;
       const updates = {};
       if (name) updates.name = name;
       if (email && email !== req.user.email) {
@@ -462,6 +463,7 @@ router.put(
       if (storeName !== undefined) updates.storeName = storeName;
       if (receiptHeader !== undefined) updates.receiptHeader = receiptHeader;
       if (receiptFooter !== undefined) updates.receiptFooter = receiptFooter;
+      if (maxDiscountPercent !== undefined) updates.maxDiscountPercent = Number(maxDiscountPercent);
       const user = await User.findByIdAndUpdate(req.user._id, updates, {
         new: true,
         runValidators: true,
